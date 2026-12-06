@@ -1,0 +1,62 @@
+/** Top-left debug controls. */
+export class DebugPanel {
+  private readonly root = document.createElement('div');
+
+  constructor() {
+    Object.assign(this.root.style, {
+      position: 'absolute',
+      top: '44px',
+      left: '12px',
+      padding: '8px 10px',
+      background: 'rgba(10, 4, 20, 0.6)',
+      border: '1px solid #39ff14',
+      pointerEvents: 'auto',
+      font: '12px monospace',
+      color: '#39ff14',
+    });
+    document.getElementById('ui-root')?.appendChild(this.root);
+  }
+
+  /** Adds a labelled checkbox. */
+  public addCheckbox(label: string, checked: boolean, onChange: (checked: boolean) => void): void {
+    const row = document.createElement('label');
+    row.style.display = 'block';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = checked;
+    input.style.verticalAlign = 'middle';
+    input.addEventListener('change', () => {
+      onChange(input.checked);
+      input.blur();
+    });
+    input.addEventListener('keydown', (e) => e.preventDefault());
+    row.append(input, ` ${label}`);
+    this.root.appendChild(row);
+  }
+
+  /** Adds a labelled slider; the value readout is updated as it moves. */
+  public addSlider(label: string, min: number, max: number, value: number, onChange: (value: number) => void, step = 1): void {
+    const row = document.createElement('label');
+    row.style.display = 'block';
+    const readout = document.createElement('span');
+    readout.textContent = String(value);
+    readout.style.display = 'inline-block';
+    readout.style.width = '4ch';
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.min = String(min);
+    input.max = String(max);
+    input.step = String(step);
+    input.value = String(value);
+    input.style.verticalAlign = 'middle';
+    input.addEventListener('input', () => {
+      const v = Number(input.value);
+      readout.textContent = String(v);
+      onChange(v);
+    });
+    // Keep arrow keys and Space for the game rather than the focused slider.
+    input.addEventListener('keydown', (e) => e.preventDefault());
+    row.append(`${label} `, input, ' ', readout);
+    this.root.appendChild(row);
+  }
+}

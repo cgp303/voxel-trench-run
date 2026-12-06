@@ -1,0 +1,43 @@
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #0a0a0a;
+  font-family: monospace;
+}
+
+#game-frame {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+#game-frame canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+#ui-root {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: #39ff14;
+  text-shadow: 0 0 6px #39ff14;
+}
+
+#scene-label {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  font-size: 18px;
+}
+
+#fps {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  font-size: 16px;
+}

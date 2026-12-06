@@ -1,0 +1,22 @@
+{
+  "name": "voxel-trench-run",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "typecheck": "tsc",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "howler": "^2.2.4",
+    "three": "^0.185.1"
+  },
+  "devDependencies": {
+    "@types/howler": "^2.2.13",
+    "@types/three": "^0.185.4",
+    "typescript": "~6.0.2",
+    "vite": "^8.3.8"
+  }
+}

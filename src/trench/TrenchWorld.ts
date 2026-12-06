@@ -1,0 +1,131 @@
+import * as THREE from 'three';
+import { PLATEAU_WIDTH, TRENCH_WIDTH, TrenchPath, floorDrop, newFrame, rimHeight } from './TrenchPath.ts';
+import { VIEW_DISTANCE, createTrenchMaterial, fadeSmooth, type RenderMode } from './TrenchMaterial.ts';
+
+const SEGMENT_LENGTH = 32;
+const ROW_STEP = 1;
+const BEHIND = 40;
+const BUILDS_PER_FRAME = 2;
+
+const HALF = TRENCH_WIDTH / 2;
+const OUTER = HALF + PLATEAU_WIDTH;
+/** Lateral offsets from the wall top at which the plain gets a vertex row (denser near the trench). */
+const PLAIN_OFFSETS = [0, 20, 60, 130, PLATEAU_WIDTH];
+const FLATTEN_FROM = 20;
+const FLATTEN_TO = 150;
+
+/** Streams merged-geometry trench segments around the player's distance along the path. */
+export class TrenchWorld {
+  public readonly group = new THREE.Group();
+  public readonly path: TrenchPath;
+  private readonly material = createTrenchMaterial();
+  private readonly segments = new Map<number, THREE.Mesh>();
+  private readonly frame = newFrame();
+
+  constructor(seed: number) {
+    this.path = new TrenchPath(seed);
+  }
+
+  public setMode(mode: RenderMode): void {
+    this.material.uniforms.uMode.value = mode;
+  }
+
+  public update(s: number, buildAll = false): void {
+    this.material.transparent = fadeSmooth.value > 0.5;
+    const first = Math.floor((s - BEHIND) / SEGMENT_LENGTH);
+    const last = Math.floor((s + VIEW_DISTANCE) / SEGMENT_LENGTH);
+    for (const [index, mesh] of this.segments) {
+      if (index < first || index > last) {
+        this.group.remove(mesh);
+        mesh.geometry.dispose();
+        this.segments.delete(index);
+      }
+    }
+    let budget = buildAll ? Infinity : BUILDS_PER_FRAME;
+    for (let index = Math.max(first, 0); index <= last && budget > 0; index++) {
+      if (this.segments.has(index)) continue;
+      const mesh = new THREE.Mesh(this.buildSegment(index), this.material);
+      mesh.frustumCulled = false;
+      this.segments.set(index, mesh);
+      this.group.add(mesh);
+      budget--;
+    }
+  }
+
+  public dispose(): void {
+    for (const mesh of this.segments.values()) mesh.geometry.dispose();
+    this.segments.clear();
+    this.group.clear();
+    this.material.dispose();
+  }
+
+
+  /**
+   * Cross-section as (lateral, height) points: plain, wall, floor, wall, plain. The plain blends from tilting with the
+   * trench to the world horizontal with distance, so it reads as a flat expanse fading into the fog.
+   */
+  private buildSegment(index: number): THREE.BufferGeometry {
+    const rows = SEGMENT_LENGTH / ROW_STEP + 1;
+    const n = PLAIN_OFFSETS.length;
+    const strips = 2 * n + 1;
+    const vertsPerRow = strips * 2; // each strip keeps its own vertices so it keeps its own surface kind
+    const kinds = [...Array<number>(n - 1).fill(2), 1, 0, 1, ...Array<number>(n - 1).fill(2)];
+    const positions = new Float32Array(rows * vertsPerRow * 3);
+    const uvs = new Float32Array(rows * vertsPerRow * 2);
+    const infos = new Float32Array(rows * vertsPerRow * 3);
+    const tops = new Float32Array(rows * vertsPerRow);
+    const indices: number[] = [];
+
+    for (let r = 0; r < rows; r++) {
+      const s = index * SEGMENT_LENGTH + r * ROW_STEP;
+      const f = this.path.sample(s, this.frame);
+      const drop = floorDrop(s); // rim stays at a fixed height; the floor sinks instead
+      const rim = rimHeight(s);
+      const h = drop + rim;
+      const left = [...PLAIN_OFFSETS].reverse().map((o): [number, number] => [-(HALF + o), h]);
+      const right = PLAIN_OFFSETS.map((o): [number, number] => [HALF + o, h]);
+      const pts: [number, number][] = [...left, [-HALF, 0], [HALF, 0], ...right];
+
+      for (let strip = 0; strip < strips; strip++) {
+        for (let side = 0; side < 2; side++) {
+          const [u, v] = pts[strip + side];
+          const vi = r * vertsPerRow + strip * 2 + side;
+          const vw = v - drop; // height relative to the rim-level path
+          const x = f.pos.x + f.right.x * u + f.up.x * vw;
+          const z = f.pos.z + f.right.z * u + f.up.z * vw;
+          let y = f.pos.y + f.right.y * u + f.up.y * vw;
+          const flat = THREE.MathUtils.smoothstep(Math.abs(u) - HALF, FLATTEN_FROM, FLATTEN_TO);
+          if (v === h && Math.abs(u) > HALF) y += (f.pos.y + rim - y) * flat;
+          positions[vi * 3] = x;
+          positions[vi * 3 + 1] = y;
+          positions[vi * 3 + 2] = z;
+          // Grid coordinate across each surface is fixed (not cumulative) so lines don't shift as wall height varies.
+          uvs[vi * 2] = kinds[strip] === 1 ? vw : u + OUTER;
+          uvs[vi * 2 + 1] = s;
+          infos[vi * 3] = kinds[strip];
+          infos[vi * 3 + 1] = u;
+          infos[vi * 3 + 2] = v;
+          tops[vi] = h;
+        }
+      }
+    }
+
+    for (let r = 0; r < rows - 1; r++) {
+      for (let strip = 0; strip < strips; strip++) {
+        const a = r * vertsPerRow + strip * 2;
+        const b = a + 1;
+        const c = a + vertsPerRow;
+        const d = c + 1;
+        indices.push(a, b, c, b, d, c);
+      }
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('aUv', new THREE.BufferAttribute(uvs, 2));
+    geometry.setAttribute('aInfo', new THREE.BufferAttribute(infos, 3));
+    geometry.setAttribute('aTop', new THREE.BufferAttribute(tops, 1));
+    geometry.setIndex(indices);
+    return geometry;
+  }
+}
