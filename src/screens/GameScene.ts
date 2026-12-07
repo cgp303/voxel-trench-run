@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { Renderer } from '../scene/Renderer.ts';
 import { settings } from '../config/settings.ts';
 import { Sky } from '../trench/Sky.ts';
-import { TRENCH_WIDTH, floorDrop, newFrame, rimHeight } from '../trench/TrenchPath.ts';
+import { TRENCH_WIDTH, newFrame, rimHeight, slopeWidth, terrainV } from '../trench/TrenchPath.ts';
 import { TrenchWorld } from '../trench/TrenchWorld.ts';
 import type { RenderMode } from '../trench/TrenchMaterial.ts';
 import type { GoFn, Scene } from './Scene.ts';
@@ -15,8 +15,15 @@ const RESPONSE = 9;
 const SIDE_MARGIN = 1.5;
 const MIN_HEIGHT = 1.2;
 const CEILING_ALLOWANCE = 2.5;
+// Ground pushing the ship up faster than this (m/s) counts as an impact rather than a graze along a bank.
+const PUSH_HIT_SPEED = 3;
 const PITCH_FOLLOW = 0.6;
 const DEG = Math.PI / 180;
+// Collision shake: positional jitter in metres, angular jitter in radians, and how fast it ramps up and dies away.
+const SHAKE_OFFSET = 0.35;
+const SHAKE_ANGLE = 0.025;
+const SHAKE_ATTACK = 40;
+const SHAKE_DECAY = 8;
 
 const KEYS = {
   left: ['ArrowLeft', 'KeyA'],
@@ -43,6 +50,7 @@ export class GameScene implements Scene {
   private velU = 0;
   private velV = 0;
   private roll = 0;
+  private shake = 0;
 
   constructor(renderer: Renderer) {
     this.renderer = renderer;
@@ -56,6 +64,7 @@ export class GameScene implements Scene {
     this.velU = 0;
     this.velV = 0;
     this.roll = 0;
+    this.shake = 0;
     this.world = new TrenchWorld(Math.floor(Math.random() * 1e9));
     this.world.setMode(this.mode);
     this.world.update(0, true);
@@ -94,13 +103,20 @@ export class GameScene implements Scene {
     this.velV += (ay * MAX_VERTICAL_SPEED - this.velV) * k;
 
     this.s += FORWARD_SPEED * dt;
-    const maxU = TRENCH_WIDTH / 2 - SIDE_MARGIN;
+    const maxU = TRENCH_WIDTH / 2 + slopeWidth(this.s) * 0.9 - SIDE_MARGIN;
     const maxV = rimHeight(this.s) + CEILING_ALLOWANCE;
-    const minV = MIN_HEIGHT - floorDrop(this.s); // v is measured from the fixed rim level, so the floor sinks below 0
-    this.u = THREE.MathUtils.clamp(this.u + this.velU * dt, -maxU, maxU);
-    this.v = THREE.MathUtils.clamp(this.v + this.velV * dt, minV, maxV);
+    const wantU = this.u + this.velU * dt;
+    const wantV = this.v + this.velV * dt;
+    this.u = THREE.MathUtils.clamp(wantU, -maxU, maxU);
+    // v is measured from the fixed rim level, so the floor sinks below 0; banks rise from it as you move outwards.
+    const minV = Math.min(terrainV(this.u, this.s) + MIN_HEIGHT, maxV);
+    this.v = THREE.MathUtils.clamp(wantV, minV, maxV);
+    // Pressing into a wall or being pushed hard by the ground is a collision; gliding up a bank is not.
+    const push = (minV - wantV) / Math.max(dt, 1e-4);
+    const hit = Math.abs(wantU) > maxU || push > PUSH_HIT_SPEED;
     if (Math.abs(this.u) >= maxU) this.velU = 0;
     if (this.v <= minV || this.v >= maxV) this.velV = 0;
+    this.shake += ((hit ? 1 : 0) - this.shake) * (1 - Math.exp(-(hit ? SHAKE_ATTACK : SHAKE_DECAY) * dt));
 
     this.world.update(this.s);
     this.placeCamera(dt);
@@ -116,7 +132,21 @@ export class GameScene implements Scene {
     const target = THREE.MathUtils.clamp(-this.velU * settings.bankPerSpeed * DEG, -maxBank, maxBank);
     this.roll += (target - this.roll) * (1 - Math.exp(-settings.bankResponse * dt));
     cam.rotation.set(f.pitch * PITCH_FOLLOW, -f.yaw, this.roll, 'YXZ');
-    this.sky.update(this.camPos, this.s, this.world.path.sample(this.s + 300, this.aheadFrame).pos, dt);
+    this.sky.update(
+      this.camPos,
+      this.s,
+      this.world.path.sample(this.s + 300, this.aheadFrame).pos,
+      dt,
+      -f.yaw,
+    );
+    if (this.shake > 0.01) {
+      const j = (): number => Math.random() * 2 - 1;
+      const a = this.shake;
+      cam.position.addScaledVector(f.right, j() * SHAKE_OFFSET * a).addScaledVector(f.up, j() * SHAKE_OFFSET * a);
+      cam.rotation.x += j() * SHAKE_ANGLE * a;
+      cam.rotation.y += j() * SHAKE_ANGLE * a;
+      cam.rotation.z += j() * SHAKE_ANGLE * 2 * a;
+    }
   }
 
   private axis(codes: string[]): number {

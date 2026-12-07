@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { PALETTE } from '../config/palette.ts';
 import { Rng } from '../util/Rng.ts';
 import { HUE_GLSL, hueShift } from './Hue.ts';
+import { HORIZON_GLSL, horizonDark } from './TrenchMaterial.ts';
 import { Skyline } from './Skyline.ts';
 
 const SKY_RADIUS = 800;
@@ -31,6 +32,8 @@ varying vec3 vDir;
 void main() {
   float t = smoothstep(0.0, 0.55, vDir.y);
   vec3 col = mix(uHorizon, uTop, t);
+  // Ground beyond the rendered path: same darkening towards the horizon as the terrain fog, so they meet seamlessly.
+  col = horizonFog(col, vDir.y);
   gl_FragColor = vec4(hueRotate(col, uHue), 1.0);
   #include <colorspace_fragment>
 }
@@ -83,11 +86,12 @@ export class Sky {
       new THREE.SphereGeometry(SKY_RADIUS, 32, 16),
       new THREE.ShaderMaterial({
         vertexShader: domeVertex,
-        fragmentShader: HUE_GLSL + domeFragment,
+        fragmentShader: HUE_GLSL + HORIZON_GLSL + domeFragment,
         uniforms: {
           uHue: hueShift,
           uHorizon: { value: new THREE.Color(PALETTE.horizon) },
           uTop: { value: new THREE.Color(PALETTE.skyTop) },
+          uDark: horizonDark,
         },
         side: THREE.BackSide,
         depthWrite: false,
@@ -140,15 +144,26 @@ export class Sky {
     this.group.add(dome, stars, this.sun, this.skyline.group);
   }
 
-  /** Sun sits on the world horizon, in the direction of the trench far ahead; it swells slightly as you travel. */
-  public update(cameraPos: THREE.Vector3, travelled: number, lookAhead: THREE.Vector3, dt = 0): void {
+  /**
+   * Sun sits on the world horizon, in the direction of the trench far ahead; it swells slightly as you travel. It is
+   * kept square-on to the camera's heading and shrunk by the off-axis angle, so it keeps its shape across the screen.
+   */
+  public update(
+    cameraPos: THREE.Vector3,
+    travelled: number,
+    lookAhead: THREE.Vector3,
+    dt = 0,
+    camYaw = 0,
+  ): void {
     this.group.position.copy(cameraPos);
     const dx = lookAhead.x - cameraPos.x;
     const dz = lookAhead.z - cameraPos.z;
     const len = Math.hypot(dx, dz) || 1;
     this.sun.position.set((dx / len) * SUN_DISTANCE, SUN_RADIUS * 0.3, (dz / len) * SUN_DISTANCE);
-    this.sun.lookAt(0, SUN_RADIUS * 0.3, 0);
-    this.sun.scale.setScalar(1 + Math.min(travelled / 20000, 0.3));
+    this.sun.rotation.set(0, camYaw, 0);
+    // Camera looks along (-sin yaw, -cos yaw) in the horizontal plane.
+    const cosOff = Math.max(0.25, (-Math.sin(camYaw) * dx - Math.cos(camYaw) * dz) / len);
+    this.sun.scale.setScalar((1 + Math.min(travelled / 20000, 0.3)) * cosOff);
     this.skyline.update(Math.atan2(-dx, -dz), dt);
   }
 

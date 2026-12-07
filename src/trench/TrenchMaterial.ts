@@ -7,6 +7,16 @@ import { settings } from '../config/settings.ts';
 export const fadeSmooth = { value: settings.smoothFade ? 1 : 0 };
 
 export const VIEW_DISTANCE = 400;
+
+/** Ground colour near the horizon: `base` darkens towards `uDark` as the view direction approaches level. Shared by terrain fog and sky. */
+export const HORIZON_GLSL = /* glsl */ `
+uniform vec3 uDark;
+vec3 horizonFog(vec3 base, float y) {
+  float g = pow(smoothstep(-0.14, 0.0, y), 0.8) * (1.0 - smoothstep(0.0, 0.015, y));
+  return mix(base, uDark, g);
+}
+`;
+export const horizonDark = { value: new THREE.Color(0x040008) };
 /** Geometry is fully fogged and dissolved by this fraction of the view distance, before the segment ends pop in. */
 const FADE_END = 0.88;
 const FADE_START = 0.78;
@@ -22,12 +32,14 @@ varying float vTop;
 varying vec2 vUv;
 varying vec3 vInfo;
 varying float vDist;
+varying float vDirY;
 void main() {
   vUv = aUv;
   vInfo = aInfo;
   vTop = aTop;
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   vDist = length(mv.xyz);
+  vDirY = normalize((modelMatrix * vec4(position, 1.0)).xyz - cameraPosition).y;
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -53,6 +65,7 @@ varying vec2 vUv;
 varying vec3 vInfo;
 varying float vTop;
 varying float vDist;
+varying float vDirY;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
@@ -115,7 +128,9 @@ void main() {
   if (uSmooth < 0.5 && dissolve > noise) discard;
   // Fade by lateral distance too, so the plain's outer edge is fully fogged before it can be seen.
   float fogDist = max(vDist, abs(lateral) * 1.25);
-  col = mix(col, uFog, smoothstep(uFogNear, uFogFar, fogDist));
+  // Terrain stays its normal fog colour; it only takes on the dark horizon tone as it dissolves at the path limit.
+  vec3 fogCol = mix(uFog, horizonFog(uFog, vDirY), dissolve);
+  col = mix(col, fogCol, smoothstep(uFogNear, uFogFar, fogDist));
   gl_FragColor = vec4(hueRotate(col, uHue), uSmooth > 0.5 ? 1.0 - dissolve : 1.0);
   #include <colorspace_fragment>
 }
@@ -124,9 +139,10 @@ void main() {
 export function createTrenchMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader,
-    fragmentShader: HUE_GLSL + fragmentShader,
+    fragmentShader: HUE_GLSL + HORIZON_GLSL + fragmentShader,
     uniforms: {
       uHue: hueShift,
+      uDark: horizonDark,
       uSmooth: fadeSmooth,
       uMode: { value: 1 },
       uCell: { value: 0.5 },

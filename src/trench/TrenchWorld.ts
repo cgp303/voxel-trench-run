@@ -1,11 +1,22 @@
 import * as THREE from 'three';
-import { PLATEAU_WIDTH, TRENCH_WIDTH, TrenchPath, floorDrop, newFrame, rimHeight } from './TrenchPath.ts';
+import {
+  PLATEAU_WIDTH,
+  TRENCH_WIDTH,
+  TrenchPath,
+  bankHeight,
+  floorDrop,
+  newFrame,
+  rimHeight,
+  slopeWidth,
+} from './TrenchPath.ts';
 import { VIEW_DISTANCE, createTrenchMaterial, fadeSmooth, type RenderMode } from './TrenchMaterial.ts';
 
 const SEGMENT_LENGTH = 32;
 const ROW_STEP = 1;
 const BEHIND = 40;
 const BUILDS_PER_FRAME = 2;
+/** Strips across each bank; a sheer wall uses the same strips, collapsed to zero width. */
+const BANK_STEPS = 10;
 
 const HALF = TRENCH_WIDTH / 2;
 const OUTER = HALF + PLATEAU_WIDTH;
@@ -61,50 +72,67 @@ export class TrenchWorld {
 
 
   /**
-   * Cross-section as (lateral, height) points: plain, wall, floor, wall, plain. The plain blends from tilting with the
-   * trench to the world horizontal with distance, so it reads as a flat expanse fading into the fog.
+   * Cross-section as (lateral, height) points: plain, bank, floor, bank, plain. Each bank is `BANK_STEPS` strips whose
+   * width scales with the valley blend, so a zero-width bank is exactly the vertical trench wall. The plain blends from
+   * tilting with the trench to the world horizontal with distance, so it reads as a flat expanse fading into the fog.
    */
   private buildSegment(index: number): THREE.BufferGeometry {
     const rows = SEGMENT_LENGTH / ROW_STEP + 1;
     const n = PLAIN_OFFSETS.length;
-    const strips = 2 * n + 1;
+    const strips = 2 * (n - 1) + 2 * BANK_STEPS + 1;
     const vertsPerRow = strips * 2; // each strip keeps its own vertices so it keeps its own surface kind
-    const kinds = [...Array<number>(n - 1).fill(2), 1, 0, 1, ...Array<number>(n - 1).fill(2)];
+    const plainKinds = Array<number>(n - 1).fill(2);
+    const bankKinds = Array<number>(BANK_STEPS).fill(1);
+    const kinds = [...plainKinds, ...bankKinds, 0, ...bankKinds, ...plainKinds];
     const positions = new Float32Array(rows * vertsPerRow * 3);
     const uvs = new Float32Array(rows * vertsPerRow * 2);
     const infos = new Float32Array(rows * vertsPerRow * 3);
     const tops = new Float32Array(rows * vertsPerRow);
     const indices: number[] = [];
 
+    type Pt = { u: number; v: number; plain: boolean; edge: number };
     for (let r = 0; r < rows; r++) {
       const s = index * SEGMENT_LENGTH + r * ROW_STEP;
       const f = this.path.sample(s, this.frame);
       const drop = floorDrop(s); // rim stays at a fixed height; the floor sinks instead
       const rim = rimHeight(s);
       const h = drop + rim;
-      const left = [...PLAIN_OFFSETS].reverse().map((o): [number, number] => [-(HALF + o), h]);
-      const right = PLAIN_OFFSETS.map((o): [number, number] => [HALF + o, h]);
-      const pts: [number, number][] = [...left, [-HALF, 0], [HALF, 0], ...right];
+      const sw = slopeWidth(s);
+      const side = (sign: number): Pt[] => {
+        const k = sign < 0 ? 0 : 1;
+        const pts: Pt[] = [];
+        for (let i = 1; i <= BANK_STEPS; i++) {
+          const t = i / BANK_STEPS;
+          pts.push({ u: sign * (HALF + t * sw), v: bankHeight(t, s, k), plain: false, edge: t * sw });
+        }
+        const top = bankHeight(1, s, k);
+        for (const o of PLAIN_OFFSETS.slice(1)) pts.push({ u: sign * (HALF + sw + o), v: top, plain: true, edge: sw + o });
+        return pts;
+      };
+      const floorEdge = (sign: number): Pt => ({ u: sign * HALF, v: 0, plain: false, edge: 0 });
+      const pts: Pt[] = [...side(-1).reverse(), floorEdge(-1), floorEdge(1), ...side(1)];
 
       for (let strip = 0; strip < strips; strip++) {
-        for (let side = 0; side < 2; side++) {
-          const [u, v] = pts[strip + side];
-          const vi = r * vertsPerRow + strip * 2 + side;
-          const vw = v - drop; // height relative to the rim-level path
-          const x = f.pos.x + f.right.x * u + f.up.x * vw;
-          const z = f.pos.z + f.right.z * u + f.up.z * vw;
-          let y = f.pos.y + f.right.y * u + f.up.y * vw;
-          const flat = THREE.MathUtils.smoothstep(Math.abs(u) - HALF, FLATTEN_FROM, FLATTEN_TO);
-          if (v === h && Math.abs(u) > HALF) y += (f.pos.y + rim - y) * flat;
+        for (let side2 = 0; side2 < 2; side2++) {
+          const p = pts[strip + side2];
+          const vi = r * vertsPerRow + strip * 2 + side2;
+          const vw = p.v - drop; // height relative to the rim-level path
+          const x = f.pos.x + f.right.x * p.u + f.up.x * vw;
+          const z = f.pos.z + f.right.z * p.u + f.up.z * vw;
+          let y = f.pos.y + f.right.y * p.u + f.up.y * vw;
+          if (p.plain) {
+            const flat = THREE.MathUtils.smoothstep(p.edge - sw, FLATTEN_FROM, FLATTEN_TO);
+            y += (f.pos.y + rim - y) * flat;
+          }
           positions[vi * 3] = x;
           positions[vi * 3 + 1] = y;
           positions[vi * 3 + 2] = z;
-          // Grid coordinate across each surface is fixed (not cumulative) so lines don't shift as wall height varies.
-          uvs[vi * 2] = kinds[strip] === 1 ? vw : u + OUTER;
+          // Grid coordinate across each surface is fixed (not cumulative) so lines don't shift as the bank varies.
+          uvs[vi * 2] = kinds[strip] === 1 ? vw + p.edge : p.u + OUTER;
           uvs[vi * 2 + 1] = s;
           infos[vi * 3] = kinds[strip];
-          infos[vi * 3 + 1] = u;
-          infos[vi * 3 + 2] = v;
+          infos[vi * 3 + 1] = p.u;
+          infos[vi * 3 + 2] = p.v;
           tops[vi] = h;
         }
       }

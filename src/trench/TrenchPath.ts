@@ -7,7 +7,7 @@ export const TRENCH_WIDTH = 30;
 export const PLATEAU_WIDTH = 260;
 
 const STEP = 1;
-const MAX_CURVATURE = 0.0035;
+const MAX_CURVATURE = 0.0065;
 const MAX_PITCH = 0.2;
 
 /** Local coordinate frame of the trench centreline (at floor level). */
@@ -50,6 +50,62 @@ export function rimHeight(s: number): number {
 /** How far the floor sits below the path at distance `s`. Continuous so the floor ramps smoothly. */
 export function floorDrop(s: number): number {
   return rawDepth(s) - rimHeight(s);
+}
+
+const HALF_WIDTH = TRENCH_WIDTH / 2;
+export const MAX_SLOPE_WIDTH = 70;
+const SLOPE_POWER = 1.7;
+
+/** 0 = sheer-walled trench, 1 = valley with sloping sides. Slowly varying, so the two run smoothly into each other. */
+export function valleyBlend(s: number): number {
+  const wave = 0.5 + 0.5 * (0.7 * Math.sin(s * 0.0021 - 1.2) + 0.3 * Math.sin(s * 0.0057));
+  return smooth(Math.min(1, Math.max(0, (wave - 0.35) / 0.3)));
+}
+
+/** Lateral run of each bank from the floor edge to the rim; 0 gives a vertical wall. */
+export function slopeWidth(s: number): number {
+  return MAX_SLOPE_WIDTH * valleyBlend(s);
+}
+
+/** Piecewise-linear value noise on a (t, s) lattice, so banks come out faceted rather than smooth. */
+function facetNoise(t: number, s: number, cellT: number, cellS: number, seed: number): number {
+  const a = t / cellT;
+  const b = s / cellS;
+  const i = Math.floor(a);
+  const j = Math.floor(b);
+  const fa = a - i;
+  const fb = b - j;
+  const h = (x: number, y: number): number => {
+    const v = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453;
+    return v - Math.floor(v);
+  };
+  const top = h(i, j) + (h(i + 1, j) - h(i, j)) * fa;
+  const bottom = h(i, j + 1) + (h(i + 1, j + 1) - h(i, j + 1)) * fa;
+  return top + (bottom - top) * fb;
+}
+
+/**
+ * Height above the floor of a bank at fraction `t` (0 floor edge, 1 rim) of its width. `side` is 0 or 1 and gives each
+ * side its own ridge line. At zero slope width this collapses to the plain trench wall.
+ */
+export function bankHeight(t: number, s: number, side: number): number {
+  const total = rawDepth(s);
+  const b = valleyBlend(s);
+  const n = 0.55 * facetNoise(t, s, 0.2, 48, side) + 0.45 * facetNoise(t, s, 0.1, 9, side + 2);
+  // Mostly lowered with sparse peaks and gullies; the crest varies less so the plain beyond stays flat.
+  const amp = 0.7 * b * (1 - 0.55 * t * t);
+  const ridge = 1 - amp * (1 - n * n);
+  return total * Math.pow(t, SLOPE_POWER) * ridge;
+}
+
+/** Terrain height relative to the path (v axis) at lateral offset `u`; the floor sits at `-floorDrop`. */
+export function terrainV(u: number, s: number): number {
+  const a = Math.abs(u) - HALF_WIDTH;
+  const sw = slopeWidth(s);
+  const drop = floorDrop(s);
+  if (a <= 0) return -drop;
+  const t = sw < 1e-3 ? 1 : Math.min(1, a / sw);
+  return bankHeight(t, s, u < 0 ? 0 : 1) - drop;
 }
 
 /**
