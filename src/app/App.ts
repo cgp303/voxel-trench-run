@@ -9,6 +9,7 @@ import { DebugPanel } from '../ui/DebugPanel.ts';
 import { saveSettings, settings } from '../config/settings.ts';
 import { hueShift } from '../trench/Hue.ts';
 import { fadeSmooth } from '../trench/TrenchMaterial.ts';
+import { TERRAIN_PRESETS, setTerrainPreset } from '../trench/TrenchPath.ts';
 
 export class App {
   private readonly renderer = new Renderer();
@@ -25,6 +26,7 @@ export class App {
 
   public start(): void {
     const panel = new DebugPanel();
+    setTerrainPreset(settings.terrainPreset);
     panel.addSlider('Hue', 0, 360, 0, (deg) => {
       hueShift.value = (deg * Math.PI) / 180;
     });
@@ -35,6 +37,11 @@ export class App {
     });
     panel.addCheckbox('Invert up/down', settings.invertY, (checked) => {
       settings.invertY = checked;
+      saveSettings();
+    });
+    panel.addSelect('Terrain', TERRAIN_PRESETS.map((p) => p.name), settings.terrainPreset, (index) => {
+      settings.terrainPreset = index;
+      setTerrainPreset(index);
       saveSettings();
     });
     panel.addSlider('Bank per m/s °', 0, 6, settings.bankPerSpeed, (v) => {

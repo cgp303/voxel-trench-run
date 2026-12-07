@@ -12,6 +12,8 @@ export const settings = {
   maxBank: 46,
   /** How quickly the roll eases towards its target (higher is snappier). */
   bankResponse: 6,
+  /** Index into the terrain presets (current / midway / extreme jaggedness). */
+  terrainPreset: 0,
 };
 
 try {

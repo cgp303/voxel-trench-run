@@ -4,7 +4,7 @@ import { Rng } from '../util/Rng.ts';
 /** Trench dimensions in metres (voxel size is 0.5 m). */
 export const VOXEL = 0.5;
 export const TRENCH_WIDTH = 30;
-export const PLATEAU_WIDTH = 260;
+export const PLATEAU_WIDTH = 520;
 
 const STEP = 1;
 const MAX_CURVATURE = 0.0065;
@@ -62,9 +62,47 @@ export function valleyBlend(s: number): number {
   return smooth(Math.min(1, Math.max(0, (wave - 0.35) / 0.3)));
 }
 
+export interface TerrainShape {
+  name: string;
+  /** Strips across each bank; more strips allow finer facets. */
+  steps: number;
+  /** Multiplier on the maximum bank width. */
+  widthScale: number;
+  /** Lateral (fraction of bank) and along-path (metres) feature sizes of the broad and fine noise layers. */
+  coarseT: number;
+  coarseS: number;
+  fineT: number;
+  fineS: number;
+  /** Contrast applied to the noise, pushing it towards sharp peaks and deep gullies. */
+  gain: number;
+  /** Exponent on the noise when lowering the bank: higher leaves fewer, sharper peaks. */
+  power: number;
+  /** How far gullies can pull the bank down (fraction of full height). */
+  amp: number;
+  /** How much of that lowering is kept at the crest (1 keeps all of it; lower keeps the plain beyond flatter). */
+  crestKeep: number;
+  /** Extra height of spires, as a fraction of full depth, which may rise above the rim. */
+  spike: number;
+}
+
+export const TERRAIN_PRESETS: TerrainShape[] = [
+  { name: 'Current', steps: 10, widthScale: 1, coarseT: 0.2, coarseS: 48, fineT: 0.1, fineS: 9, gain: 1, power: 2, amp: 0.7, crestKeep: 0.45, spike: 0 },
+  { name: 'Midway', steps: 14, widthScale: 1.2, coarseT: 0.18, coarseS: 36, fineT: 1 / 14, fineS: 6, gain: 1.8, power: 1.6, amp: 0.8, crestKeep: 0.65, spike: 0.2 },
+  { name: 'Extreme', steps: 20, widthScale: 1.45, coarseT: 0.15, coarseS: 24, fineT: 0.05, fineS: 3.5, gain: 3, power: 1.4, amp: 0.9, crestKeep: 0.85, spike: 0.5 },
+];
+
+/** Active terrain shape. Bumping `terrainVersion` tells the world to rebuild its geometry. */
+export const terrainShape: TerrainShape = { ...TERRAIN_PRESETS[0] };
+export let terrainVersion = 0;
+
+export function setTerrainPreset(index: number): void {
+  Object.assign(terrainShape, TERRAIN_PRESETS[index] ?? TERRAIN_PRESETS[0]);
+  terrainVersion++;
+}
+
 /** Lateral run of each bank from the floor edge to the rim; 0 gives a vertical wall. */
 export function slopeWidth(s: number): number {
-  return MAX_SLOPE_WIDTH * valleyBlend(s);
+  return MAX_SLOPE_WIDTH * terrainShape.widthScale * valleyBlend(s);
 }
 
 /** Piecewise-linear value noise on a (t, s) lattice, so banks come out faceted rather than smooth. */
@@ -89,12 +127,15 @@ function facetNoise(t: number, s: number, cellT: number, cellS: number, seed: nu
  * side its own ridge line. At zero slope width this collapses to the plain trench wall.
  */
 export function bankHeight(t: number, s: number, side: number): number {
+  const k = terrainShape;
   const total = rawDepth(s);
   const b = valleyBlend(s);
-  const n = 0.55 * facetNoise(t, s, 0.2, 48, side) + 0.45 * facetNoise(t, s, 0.1, 9, side + 2);
-  // Mostly lowered with sparse peaks and gullies; the crest varies less so the plain beyond stays flat.
-  const amp = 0.7 * b * (1 - 0.55 * t * t);
-  const ridge = 1 - amp * (1 - n * n);
+  const raw = 0.55 * facetNoise(t, s, k.coarseT, k.coarseS, side) + 0.45 * facetNoise(t, s, k.fineT, k.fineS, side + 2);
+  const n = Math.min(1, Math.max(0, (raw - 0.5) * k.gain + 0.5));
+  // Mostly lowered with peaks and gullies; the crest varies less so the plain beyond stays flat.
+  const amp = k.amp * b * (1 - (1 - k.crestKeep) * t * t);
+  const spire = k.spike * b * 6.75 * t * t * (1 - t) * THREE.MathUtils.smoothstep(n, 0.6, 1);
+  const ridge = 1 - amp * (1 - Math.pow(n, k.power)) + spire;
   return total * Math.pow(t, SLOPE_POWER) * ridge;
 }
 

@@ -8,6 +8,8 @@ import {
   newFrame,
   rimHeight,
   slopeWidth,
+  terrainShape,
+  terrainVersion,
 } from './TrenchPath.ts';
 import { VIEW_DISTANCE, createTrenchMaterial, fadeSmooth, type RenderMode } from './TrenchMaterial.ts';
 
@@ -15,15 +17,15 @@ const SEGMENT_LENGTH = 32;
 const ROW_STEP = 1;
 const BEHIND = 40;
 const BUILDS_PER_FRAME = 2;
-/** Strips across each bank; a sheer wall uses the same strips, collapsed to zero width. */
-const BANK_STEPS = 10;
 
 const HALF = TRENCH_WIDTH / 2;
 const OUTER = HALF + PLATEAU_WIDTH;
 /** Lateral offsets from the wall top at which the plain gets a vertex row (denser near the trench). */
-const PLAIN_OFFSETS = [0, 20, 60, 130, PLATEAU_WIDTH];
-const FLATTEN_FROM = 20;
-const FLATTEN_TO = 150;
+const PLAIN_OFFSETS = [0, 20, 60, 130, 200, 280, 370, 450, PLATEAU_WIDTH];
+const DESCEND_FROM = 0;
+const DESCEND_TO = 480;
+/** On the inside of a bend the plain's reach is kept within this fraction of the turn radius, so it can't fold over. */
+const TURN_REACH = 0.85;
 
 /** Streams merged-geometry trench segments around the player's distance along the path. */
 export class TrenchWorld {
@@ -32,6 +34,8 @@ export class TrenchWorld {
   private readonly material = createTrenchMaterial();
   private readonly segments = new Map<number, THREE.Mesh>();
   private readonly frame = newFrame();
+  private readonly nextFrame = newFrame();
+  private builtVersion = terrainVersion;
 
   constructor(seed: number) {
     this.path = new TrenchPath(seed);
@@ -43,6 +47,16 @@ export class TrenchWorld {
 
   public update(s: number, buildAll = false): void {
     this.material.transparent = fadeSmooth.value > 0.5;
+    if (this.builtVersion !== terrainVersion) {
+      // Terrain shape changed: drop everything and rebuild in one go so nothing pops in.
+      this.builtVersion = terrainVersion;
+      for (const mesh of this.segments.values()) {
+        this.group.remove(mesh);
+        mesh.geometry.dispose();
+      }
+      this.segments.clear();
+      buildAll = true;
+    }
     const first = Math.floor((s - BEHIND) / SEGMENT_LENGTH);
     const last = Math.floor((s + VIEW_DISTANCE) / SEGMENT_LENGTH);
     for (const [index, mesh] of this.segments) {
@@ -72,17 +86,18 @@ export class TrenchWorld {
 
 
   /**
-   * Cross-section as (lateral, height) points: plain, bank, floor, bank, plain. Each bank is `BANK_STEPS` strips whose
+   * Cross-section as (lateral, height) points: plain, bank, floor, bank, plain. Each bank is `terrainShape.steps` strips whose
    * width scales with the valley blend, so a zero-width bank is exactly the vertical trench wall. The plain blends from
    * tilting with the trench to the world horizontal with distance, so it reads as a flat expanse fading into the fog.
    */
   private buildSegment(index: number): THREE.BufferGeometry {
     const rows = SEGMENT_LENGTH / ROW_STEP + 1;
+    const bankSteps = terrainShape.steps;
     const n = PLAIN_OFFSETS.length;
-    const strips = 2 * (n - 1) + 2 * BANK_STEPS + 1;
+    const strips = 2 * (n - 1) + 2 * bankSteps + 1;
     const vertsPerRow = strips * 2; // each strip keeps its own vertices so it keeps its own surface kind
     const plainKinds = Array<number>(n - 1).fill(2);
-    const bankKinds = Array<number>(BANK_STEPS).fill(1);
+    const bankKinds = Array<number>(bankSteps).fill(1);
     const kinds = [...plainKinds, ...bankKinds, 0, ...bankKinds, ...plainKinds];
     const positions = new Float32Array(rows * vertsPerRow * 3);
     const uvs = new Float32Array(rows * vertsPerRow * 2);
@@ -98,15 +113,24 @@ export class TrenchWorld {
       const rim = rimHeight(s);
       const h = drop + rim;
       const sw = slopeWidth(s);
+      // Heading change per metre; positive turns towards +right, making the +u side the inside of the bend.
+      const curvature = this.path.sample(s + 1, this.nextFrame).yaw - f.yaw;
+      const radius = Math.abs(curvature) > 1e-5 ? 1 / Math.abs(curvature) : Infinity;
       const side = (sign: number): Pt[] => {
         const k = sign < 0 ? 0 : 1;
         const pts: Pt[] = [];
-        for (let i = 1; i <= BANK_STEPS; i++) {
-          const t = i / BANK_STEPS;
+        for (let i = 1; i <= bankSteps; i++) {
+          const t = i / bankSteps;
           pts.push({ u: sign * (HALF + t * sw), v: bankHeight(t, s, k), plain: false, edge: t * sw });
         }
         const top = bankHeight(1, s, k);
-        for (const o of PLAIN_OFFSETS.slice(1)) pts.push({ u: sign * (HALF + sw + o), v: top, plain: true, edge: sw + o });
+        const inside = sign * curvature > 0;
+        // Compress the plain smoothly (never past the bend's centre) so it doesn't cross over neighbouring sections.
+        const reach = inside ? Math.max(TURN_REACH * radius - HALF - sw, 10) : Infinity;
+        for (const o of PLAIN_OFFSETS.slice(1)) {
+          const lateral = Number.isFinite(reach) ? reach * Math.tanh(o / reach) : o;
+          pts.push({ u: sign * (HALF + sw + lateral), v: top, plain: true, edge: sw + o });
+        }
         return pts;
       };
       const floorEdge = (sign: number): Pt => ({ u: sign * HALF, v: 0, plain: false, edge: 0 });
@@ -121,8 +145,10 @@ export class TrenchWorld {
           const z = f.pos.z + f.right.z * p.u + f.up.z * vw;
           let y = f.pos.y + f.right.y * p.u + f.up.y * vw;
           if (p.plain) {
-            const flat = THREE.MathUtils.smoothstep(p.edge - sw, FLATTEN_FROM, FLATTEN_TO);
-            y += (f.pos.y + rim - y) * flat;
+            // Monotonic descent from the bank top straight down to the floor's level; no rising back to the rim,
+            // which would put a hill behind the crest and read as an overhang.
+            const sea = f.pos.y - drop;
+            y += (sea - y) * THREE.MathUtils.smoothstep(p.edge - sw, DESCEND_FROM, DESCEND_TO);
           }
           positions[vi * 3] = x;
           positions[vi * 3 + 1] = y;

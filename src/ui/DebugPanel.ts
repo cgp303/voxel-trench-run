@@ -34,6 +34,23 @@ export class DebugPanel {
     this.root.appendChild(row);
   }
 
+  /** Adds a labelled drop-down; `onChange` receives the selected index. */
+  public addSelect(label: string, options: string[], selected: number, onChange: (index: number) => void): void {
+    const row = document.createElement('label');
+    row.style.display = 'block';
+    const select = document.createElement('select');
+    select.style.verticalAlign = 'middle';
+    options.forEach((name, i) => select.add(new Option(name, String(i), false, i === selected)));
+    select.addEventListener('change', () => {
+      onChange(Number(select.value));
+      select.blur();
+    });
+    // Keep arrow keys and Space for the game rather than the focused control.
+    select.addEventListener('keydown', (e) => e.preventDefault());
+    row.append(`${label} `, select);
+    this.root.appendChild(row);
+  }
+
   /** Adds a labelled slider; the value readout is updated as it moves. */
   public addSlider(label: string, min: number, max: number, value: number, onChange: (value: number) => void, step = 1): void {
     const row = document.createElement('label');

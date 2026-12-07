@@ -6,7 +6,10 @@ import { settings } from '../config/settings.ts';
 /** 1 = smooth alpha fade at the far end, 0 = opaque ordered-dither dissolve. */
 export const fadeSmooth = { value: settings.smoothFade ? 1 : 0 };
 
-export const VIEW_DISTANCE = 400;
+/** Terrain is fully faded by VIEW_DISTANCE * FADE_END (~634 m), just inside the nearest city layer at 640 m. */
+export const VIEW_DISTANCE = 720;
+/** Fog start stays at its original absolute distance so the near look is unchanged. */
+const FOG_NEAR = 140;
 
 /** Ground colour near the horizon: `base` darkens towards `uDark` as the view direction approaches level. Shared by terrain fog and sky. */
 export const HORIZON_GLSL = /* glsl */ `
@@ -146,7 +149,7 @@ export function createTrenchMaterial(): THREE.ShaderMaterial {
       uSmooth: fadeSmooth,
       uMode: { value: 1 },
       uCell: { value: 0.5 },
-      uFogNear: { value: VIEW_DISTANCE * 0.35 },
+      uFogNear: { value: FOG_NEAR },
       uFadeStart: { value: VIEW_DISTANCE * FADE_START },
       uFadeEnd: { value: VIEW_DISTANCE * FADE_END },
       uFogFar: { value: VIEW_DISTANCE * FADE_END },
