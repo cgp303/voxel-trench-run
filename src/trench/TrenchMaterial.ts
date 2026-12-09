@@ -6,7 +6,20 @@ import { settings } from '../config/settings.ts';
 /** 1 = smooth alpha fade at the far end, 0 = opaque ordered-dither dissolve. */
 export const fadeSmooth = { value: settings.smoothFade ? 1 : 0 };
 
-export const VIEW_DISTANCE = 400;
+/** Terrain is fully faded by VIEW_DISTANCE * FADE_END (~634 m), just inside the nearest city layer at 640 m. */
+export const VIEW_DISTANCE = 720;
+/** Fog start stays at its original absolute distance so the near look is unchanged. */
+const FOG_NEAR = 140;
+
+/** Ground colour near the horizon: `base` darkens towards `uDark` as the view direction approaches level. Shared by terrain fog and sky. */
+export const HORIZON_GLSL = /* glsl */ `
+uniform vec3 uDark;
+vec3 horizonFog(vec3 base, float y) {
+  float g = pow(smoothstep(-0.14, 0.0, y), 0.8) * (1.0 - smoothstep(0.0, 0.015, y));
+  return mix(base, uDark, g);
+}
+`;
+export const horizonDark = { value: new THREE.Color(0x040008) };
 /** Geometry is fully fogged and dissolved by this fraction of the view distance, before the segment ends pop in. */
 const FADE_END = 0.88;
 const FADE_START = 0.78;
@@ -22,12 +35,14 @@ varying float vTop;
 varying vec2 vUv;
 varying vec3 vInfo;
 varying float vDist;
+varying float vDirY;
 void main() {
   vUv = aUv;
   vInfo = aInfo;
   vTop = aTop;
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   vDist = length(mv.xyz);
+  vDirY = normalize((modelMatrix * vec4(position, 1.0)).xyz - cameraPosition).y;
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -49,10 +64,12 @@ uniform vec3 uPink;
 uniform vec3 uOrange;
 uniform vec3 uPurple;
 uniform vec3 uViolet;
+uniform vec3 uYellow;
 varying vec2 vUv;
 varying vec3 vInfo;
 varying float vTop;
 varying float vDist;
+varying float vDirY;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
@@ -68,7 +85,8 @@ float levelLine(vec2 cell, vec2 fw, float level, float width) {
 }
 
 void main() {
-  float kind = vInfo.x;
+  float kind = vInfo.x > 2.5 ? 1.0 : vInfo.x;
+  bool lining = vInfo.x > 2.5;
   float lateral = vInfo.y;
   float h = vInfo.z;
   float t = clamp(h / vTop, 0.0, 1.0);
@@ -109,13 +127,20 @@ void main() {
       col = mix(col, uOrange, centre);
     }
   }
+  // Tunnel lining: the wall's colour, darkened, with a neon yellow stripe down the middle of each side (lateral = offset from it).
+  if (lining) {
+    col *= 0.35;
+    col = mix(col, uYellow, 1.0 - smoothstep(0.2, 0.45, abs(lateral)));
+  }
   // Dissolve the far end with ordered dithering (still opaque), so segments never pop in against the sky or sun.
   float dissolve = smoothstep(uFadeStart, uFadeEnd, vDist);
   float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   if (uSmooth < 0.5 && dissolve > noise) discard;
   // Fade by lateral distance too, so the plain's outer edge is fully fogged before it can be seen.
   float fogDist = max(vDist, abs(lateral) * 1.25);
-  col = mix(col, uFog, smoothstep(uFogNear, uFogFar, fogDist));
+  // Terrain stays its normal fog colour; it only takes on the dark horizon tone as it dissolves at the path limit.
+  vec3 fogCol = mix(uFog, horizonFog(uFog, vDirY), dissolve);
+  col = mix(col, fogCol, smoothstep(uFogNear, uFogFar, fogDist));
   gl_FragColor = vec4(hueRotate(col, uHue), uSmooth > 0.5 ? 1.0 - dissolve : 1.0);
   #include <colorspace_fragment>
 }
@@ -124,13 +149,14 @@ void main() {
 export function createTrenchMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader,
-    fragmentShader: HUE_GLSL + fragmentShader,
+    fragmentShader: HUE_GLSL + HORIZON_GLSL + fragmentShader,
     uniforms: {
       uHue: hueShift,
+      uDark: horizonDark,
       uSmooth: fadeSmooth,
       uMode: { value: 1 },
       uCell: { value: 0.5 },
-      uFogNear: { value: VIEW_DISTANCE * 0.35 },
+      uFogNear: { value: FOG_NEAR },
       uFadeStart: { value: VIEW_DISTANCE * FADE_START },
       uFadeEnd: { value: VIEW_DISTANCE * FADE_END },
       uFogFar: { value: VIEW_DISTANCE * FADE_END },
@@ -141,6 +167,7 @@ export function createTrenchMaterial(): THREE.ShaderMaterial {
       uOrange: { value: new THREE.Color(PALETTE.orange) },
       uPurple: { value: new THREE.Color(PALETTE.purple) },
       uViolet: { value: new THREE.Color(PALETTE.violet) },
+      uYellow: { value: new THREE.Color(PALETTE.yellow).multiplyScalar(1.3) },
     },
   });
 }

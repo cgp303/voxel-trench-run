@@ -12,6 +12,27 @@ export const settings = {
   maxBank: 46,
   /** How quickly the roll eases towards its target (higher is snappier). */
   bankResponse: 6,
+  /** Index into the terrain presets (current / midway / extreme jaggedness). */
+  terrainPreset: 0,
+  /** Lateral guidance along bends: 1 keeps the ship centred as the path turns, 0 lets it fly straight and drift outwards. */
+  guidance: 1,
+  /** Barriers across sheer-walled stretches. */
+  obstacles: true,
+  /** Barriers only appear where the wall is at least this tall (metres). */
+  obstacleMinWall: 30,
+  /** Average distance between barrier slots (metres). */
+  obstacleSpacing: 70,
+  /** Chance that a slot gets a barrier. */
+  obstacleDensity: 0.9,
+  /** Tunnels along long sheer stretches. */
+  tunnels: true,
+  /** Chance that a slot starts a tunnel where the trench allows one. */
+  tunnelChance: 0.2,
+  /** Size of the opening to fly through (metres); the main difficulty control for tunnels. */
+  tunnelGapWidth: 14,
+  tunnelGapHeight: 14,
+  /** Tunnel length (metres). */
+  tunnelLength: 120,
 };
 
 try {
