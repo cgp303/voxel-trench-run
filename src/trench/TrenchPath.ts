@@ -56,10 +56,10 @@ const HALF_WIDTH = TRENCH_WIDTH / 2;
 export const MAX_SLOPE_WIDTH = 70;
 const SLOPE_POWER = 1.7;
 
-/** 0 = sheer-walled trench, 1 = valley with sloping sides. Slowly varying, so the two run smoothly into each other. */
+/** 0 = sheer-walled trench, 1 = valley with sloping sides. Slowly varying; valleys are short breaks between long sheer trenches. */
 export function valleyBlend(s: number): number {
   const wave = 0.5 + 0.5 * (0.7 * Math.sin(s * 0.0021 - 1.2) + 0.3 * Math.sin(s * 0.0057));
-  return smooth(Math.min(1, Math.max(0, (wave - 0.35) / 0.3)));
+  return smooth(Math.min(1, Math.max(0, (wave - 0.74) / 0.14)));
 }
 
 export interface TerrainShape {

@@ -64,6 +64,7 @@ uniform vec3 uPink;
 uniform vec3 uOrange;
 uniform vec3 uPurple;
 uniform vec3 uViolet;
+uniform vec3 uYellow;
 varying vec2 vUv;
 varying vec3 vInfo;
 varying float vTop;
@@ -84,7 +85,8 @@ float levelLine(vec2 cell, vec2 fw, float level, float width) {
 }
 
 void main() {
-  float kind = vInfo.x;
+  float kind = vInfo.x > 2.5 ? 1.0 : vInfo.x;
+  bool lining = vInfo.x > 2.5;
   float lateral = vInfo.y;
   float h = vInfo.z;
   float t = clamp(h / vTop, 0.0, 1.0);
@@ -125,6 +127,11 @@ void main() {
       col = mix(col, uOrange, centre);
     }
   }
+  // Tunnel lining: the wall's colour, darkened, with a neon yellow stripe down the middle of each side (lateral = offset from it).
+  if (lining) {
+    col *= 0.35;
+    col = mix(col, uYellow, 1.0 - smoothstep(0.2, 0.45, abs(lateral)));
+  }
   // Dissolve the far end with ordered dithering (still opaque), so segments never pop in against the sky or sun.
   float dissolve = smoothstep(uFadeStart, uFadeEnd, vDist);
   float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -160,6 +167,7 @@ export function createTrenchMaterial(): THREE.ShaderMaterial {
       uOrange: { value: new THREE.Color(PALETTE.orange) },
       uPurple: { value: new THREE.Color(PALETTE.purple) },
       uViolet: { value: new THREE.Color(PALETTE.violet) },
+      uYellow: { value: new THREE.Color(PALETTE.yellow).multiplyScalar(1.3) },
     },
   });
 }
