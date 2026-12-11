@@ -1,20 +1,29 @@
 import * as THREE from 'three';
 import type { Renderer } from '../scene/Renderer.ts';
+import { glows } from '../scene/Bloom.ts';
 import { settings } from '../config/settings.ts';
 import { FORWARD_SPEED, MAX_LATERAL_SPEED, MAX_VERTICAL_SPEED } from '../config/constants.ts';
 import { Player } from '../game/Player.ts';
-import { Debris } from '../game/Debris.ts';
+import type { Debris } from '../game/Debris.ts';
 import { Lasers } from '../game/Lasers.ts';
 import { EnemyLasers, ENEMY_BOLT_DAMAGE } from '../game/EnemyLasers.ts';
 import { Enemies } from '../game/Enemies.ts';
+import { Turrets } from '../game/Turrets.ts';
+import { Wow } from '../game/Wow.ts';
+import { BACKDROP_ALTITUDE, BACKDROP_PITCH, PITCH_FOLLOW, type Backdrop } from '../game/Backdrop.ts';
+import { Hud } from '../ui/Hud.ts';
 import { blockedAt, SHIP_RADIUS } from '../trench/Obstacles.ts';
-import { Sky } from '../trench/Sky.ts';
+import type { Sky } from '../trench/Sky.ts';
 import { TRENCH_WIDTH, newFrame, rimHeight, slopeWidth, terrainV } from '../trench/TrenchPath.ts';
-import { TrenchWorld } from '../trench/TrenchWorld.ts';
-import type { RenderMode } from '../trench/TrenchMaterial.ts';
+import { TrenchWorld, TRENCH_BEHIND } from '../trench/TrenchWorld.ts';
+import { VIEW_DISTANCE, type RenderMode } from '../trench/TrenchMaterial.ts';
 import type { GoFn, Scene } from './Scene.ts';
 
 const RESPONSE = 9;
+const TURRET_BOLT_CORE = 0xd8ecff;
+const TURRET_BOLT_GLOW = 0x1e6bff;
+const WALL_BOLT_CORE = 0xffe0d8;
+const WALL_BOLT_GLOW = 0xff1e1e;
 // A side-wall hit moves the ship this far inward, throws it away from the wall at this speed, and locks steering for this long.
 const BOUNCE_DISTANCE = 2.5;
 const BOUNCE_SPEED = 14;
@@ -30,13 +39,38 @@ const PUSH_HIT_SPEED = 3;
 const FLOOR_REBOUND = 0.4;
 const MAX_REBOUND_SPEED = 6;
 const FLOOR_LOCK_TIME = 0.2;
-const PITCH_FOLLOW = 0.6;
 const DEG = Math.PI / 180;
 // Collision shake: positional jitter in metres, angular jitter in radians, and how fast it ramps up and dies away.
 const SHAKE_OFFSET = 0.35;
 const SHAKE_ANGLE = 0.025;
 const SHAKE_ATTACK = 40;
 const SHAKE_DECAY = 8;
+
+// Damage per source (the ship has 100 health), and the minimum time between scrape damage ticks.
+const BARRIER_DAMAGE = 10;
+const TUNNEL_ENTRANCE_DAMAGE = 20;
+const SCRAPE_DAMAGE = 1;
+const SCRAPE_INTERVAL = 0.25;
+
+// Score awards.
+const SCORE_ENEMY_HIT = 100;
+const SCORE_ENEMY_KILL = 2500;
+const SCORE_WALL_TURRET_HIT = 1000;
+const SCORE_GROUND_TURRET_HIT = 2000;
+const SCORE_BONUS = 5000;
+/** Beams passed cleanly in a row for the bonus. */
+const BARRIER_STREAK = 5;
+
+// Game over: after the ship is destroyed the camera climbs, turns to look back at the wreckage, holds, then turns round again
+// to face down the trench and the flight is handed to the backdrop.
+const DEATH_TURN_TIME = 2.5;
+const DEATH_LOOK_DOWN = 0.45;
+const DEATH_RISE_SPEED = 10;
+const DEATH_TEXT_AT = 1.2;
+const DEATH_RETURN_AT = 5.5;
+const DEATH_END_AT = DEATH_RETURN_AT + DEATH_TURN_TIME;
+const DEATH_SPARKS = 220;
+const DEATH_CHUNKS = 60;
 
 const KEYS = {
   left: ['ArrowLeft', 'KeyA'],
@@ -48,8 +82,11 @@ const KEYS = {
 /** Flight down the trench: distance s, lateral u and height v above the floor, in the trench frame. */
 export class GameScene implements Scene {
   private readonly renderer: Renderer;
-  private readonly sky = new Sky();
+  private readonly backdrop: Backdrop;
+  private readonly sky: Sky;
   private world: TrenchWorld | null = null;
+  /** Set when the flight has been passed on to the backdrop, which then owns the world. */
+  private handedOver = false;
   private go: GoFn = () => { };
   private readonly held = new Set<string>();
   private readonly frame = newFrame();
@@ -69,22 +106,54 @@ export class GameScene implements Scene {
   private speed = FORWARD_SPEED;
   private lasers: Lasers | null = null;
   private enemyLasers: EnemyLasers | null = null;
-  /** Enemy bolts that hit the ship since the last collision check. */
+  private turretLasers: EnemyLasers | null = null;
+  private turrets: Turrets | null = null;
+  private wallTurretLasers: EnemyLasers | null = null;
+  private wallTurrets: Turrets | null = null;
+  /** Damage from enemy and turret bolts that hit the ship since the last collision check. */
   private shotPending = 0;
-  private readonly debris = new Debris();
+  private readonly debris: Debris;
   private enemies: Enemies | null = null;
   /** Seconds until the next enemy is introduced. */
   private spawnTimer = 3;
   /** How far the ship's heading is turned off the path direction by lateral drift (radians). */
   private driftHeading = 0;
   public readonly player = new Player();
+  private readonly hud = new Hud();
+  private readonly wow = new Wow();
+  private score = 0;
+  private scrapeT = 0;
+  /** Obstacles that have already hurt the ship, so each one only counts once. */
+  private readonly hitIds = new Set<number>();
+  /** Beams passed cleanly in a row. */
+  private streak = 0;
+  private inTunnel = false;
+  private tunnelClean = false;
+  /** Seconds since the ship was destroyed, or -1 while it is flying. */
+  private deathT = -1;
+  private readonly push = new THREE.Vector3();
 
-  constructor(renderer: Renderer) {
+  constructor(renderer: Renderer, backdrop: Backdrop) {
     this.renderer = renderer;
+    this.backdrop = backdrop;
+    this.sky = backdrop.sky;
+    this.debris = backdrop.debris;
   }
 
   public enter(go: GoFn): void {
     this.go = go;
+    this.backdrop.stop();
+    this.handedOver = false;
+    this.hud.show(true);
+    this.score = 0;
+    this.scrapeT = 0;
+    this.hitIds.clear();
+    this.streak = 0;
+    this.inTunnel = false;
+    this.tunnelClean = false;
+    this.deathT = -1;
+    this.wow.reset();
+    this.renderer.scene.add(this.wow.sprite);
     this.s = 0;
     this.u = 0;
     this.v = 4;
@@ -97,14 +166,37 @@ export class GameScene implements Scene {
     this.speed = FORWARD_SPEED;
     this.driftHeading = 0;
     this.player.reset();
-    this.world = new TrenchWorld(Math.floor(Math.random() * 1e9));
+    const seed = Math.floor(Math.random() * 1e9);
+    this.world = new TrenchWorld(seed);
     this.world.setMode(this.mode);
     this.debris.mode = this.mode;
     this.world.update(0, true);
     this.lasers = new Lasers(this.world, this.debris);
     this.enemyLasers = new EnemyLasers(this.world, this.debris, this.lasers);
+    this.turretLasers = new EnemyLasers(this.world, this.debris, this.lasers, TURRET_BOLT_CORE, TURRET_BOLT_GLOW);
+    this.turretLasers.target = { hit: (at) => this.enemies?.hit(at, settings.turretBoltDamage) ?? false };
+    this.wallTurretLasers = new EnemyLasers(this.world, this.debris, this.lasers, WALL_BOLT_CORE, WALL_BOLT_GLOW);
+    this.lasers.target = {
+      hit: (at) => {
+        const enemies = this.enemies;
+        if (enemies?.hit(at)) {
+          this.addScore(SCORE_ENEMY_HIT + (enemies.lastHitKilled ? SCORE_ENEMY_KILL : 0));
+          return true;
+        }
+        if (this.turrets?.hit(at)) {
+          this.addScore(SCORE_GROUND_TURRET_HIT);
+          return true;
+        }
+        if (this.wallTurrets?.hit(at)) {
+          this.addScore(SCORE_WALL_TURRET_HIT);
+          return true;
+        }
+        return false;
+      },
+    };
     this.shotPending = 0;
-    this.renderer.scene.add(this.sky.group, this.world.group, this.lasers.mesh, this.enemyLasers.mesh, this.debris.mesh);
+    for (const m of [this.lasers.mesh, this.enemyLasers.mesh, this.turretLasers.mesh, this.wallTurretLasers.mesh]) glows(m);
+    this.renderer.scene.add(this.sky.group, this.world.group, this.lasers.mesh, this.enemyLasers.mesh, this.turretLasers.mesh, this.wallTurretLasers.mesh, this.debris.mesh);
     this.spawnTimer = 3;
     const world = this.world;
     Enemies.create(world.path).then((enemies) => {
@@ -113,8 +205,23 @@ export class GameScene implements Scene {
         return;
       }
       this.enemies = enemies;
-      if (this.lasers) this.lasers.target = enemies;
       this.renderer.scene.add(enemies.group);
+    }).catch(console.error);
+    Turrets.create(world.path, seed, 'ground').then((turrets) => {
+      if (this.world !== world) {
+        turrets.dispose();
+        return;
+      }
+      this.turrets = turrets;
+      this.renderer.scene.add(turrets.group);
+    }).catch(console.error);
+    Turrets.create(world.path, seed, 'wall').then((turrets) => {
+      if (this.world !== world) {
+        turrets.dispose();
+        return;
+      }
+      this.wallTurrets = turrets;
+      this.renderer.scene.add(turrets.group);
     }).catch(console.error);
     window.addEventListener('keydown', this.onDown);
     window.addEventListener('keyup', this.onUp);
@@ -125,11 +232,34 @@ export class GameScene implements Scene {
     window.removeEventListener('keydown', this.onDown);
     window.removeEventListener('keyup', this.onUp);
     this.held.clear();
-    this.renderer.scene.remove(this.sky.group, this.debris.mesh);
+    this.hud.show(false);
+    this.wow.reset();
+    this.renderer.scene.remove(this.wow.sprite);
+    if (!this.handedOver) this.renderer.scene.remove(this.sky.group, this.debris.mesh);
     if (this.enemies) {
       this.renderer.scene.remove(this.enemies.group);
       this.enemies.dispose();
       this.enemies = null;
+    }
+    if (this.turrets) {
+      this.renderer.scene.remove(this.turrets.group);
+      this.turrets.dispose();
+      this.turrets = null;
+    }
+    if (this.wallTurrets) {
+      this.renderer.scene.remove(this.wallTurrets.group);
+      this.wallTurrets.dispose();
+      this.wallTurrets = null;
+    }
+    if (this.wallTurretLasers) {
+      this.renderer.scene.remove(this.wallTurretLasers.mesh);
+      this.wallTurretLasers.dispose();
+      this.wallTurretLasers = null;
+    }
+    if (this.turretLasers) {
+      this.renderer.scene.remove(this.turretLasers.mesh);
+      this.turretLasers.dispose();
+      this.turretLasers = null;
     }
     if (this.enemyLasers) {
       this.renderer.scene.remove(this.enemyLasers.mesh);
@@ -141,11 +271,12 @@ export class GameScene implements Scene {
       this.lasers.dispose();
       this.lasers = null;
     }
-    if (this.world) {
+    if (this.world && !this.handedOver) {
       this.renderer.scene.remove(this.world.group);
       this.world.dispose();
-      this.world = null;
     }
+    this.world = null;
+    if (!this.handedOver) this.backdrop.start(this.mode);
   }
 
   public onKey(code: string): void {
@@ -160,6 +291,11 @@ export class GameScene implements Scene {
   public update(dt: number): void {
     // Cannot update player movement until a world exists.
     if (!this.world) return;
+
+    if (this.deathT >= 0) {
+      this.updateDeath(dt);
+      return;
+    }
 
     // Read player input axes.
     // Horizontal: right = +1, left = -1.
@@ -187,7 +323,7 @@ export class GameScene implements Scene {
     // Forward speed is constant: obstacles never slow the ship.
     const prevS = this.s;
     this.s += this.speed * dt;
-    this.player.update(dt);
+    this.scrapeT = Math.max(0, this.scrapeT - dt);
 
     // Determine current movement limits based on trench shape.
     const maxU =
@@ -235,9 +371,10 @@ export class GameScene implements Scene {
     // Consider it a collision if:
     // 1. We attempted to leave the trench laterally, or
     // 2. The ground had to push us upward aggressively.
-    let hit =
-      sideHit ||
-      push > PUSH_HIT_SPEED;
+    // Terrain and side walls scrape for a point per tick; obstacles hurt once each (a tunnel entrance more than a barrier).
+    let scraping = sideHit || push > PUSH_HIT_SPEED;
+    let hit = scraping;
+    let damage = 0;
 
     // Obstacles are always smashed through: the ship takes the hit (damage, shake) but keeps its forward speed.
     let shotHit = false;
@@ -246,14 +383,28 @@ export class GameScene implements Scene {
       if (!blockedAt(o, this.u, this.v, SHIP_RADIUS)) continue;
       hit = true;
       this.lasers?.smash(o, this.u, this.v, this.s);
+      if (o.tunnelPart !== 'start' && o.kind === 'tunnel') scraping = true;
+      else if (!this.hitIds.has(o.id)) damage += o.tunnelPart === 'start' ? TUNNEL_ENTRANCE_DAMAGE : BARRIER_DAMAGE;
+      this.hitIds.add(o.id);
     }
+    if (this.hitIds.size > 400) this.hitIds.clear();
 
+    if (scraping && this.scrapeT <= 0) {
+      damage += SCRAPE_DAMAGE;
+      this.scrapeT = SCRAPE_INTERVAL;
+    }
     if (this.shotPending > 0) {
-      this.player.shot(this.shotPending * ENEMY_BOLT_DAMAGE);
+      damage += this.shotPending;
       this.shotPending = 0;
       shotHit = true;
     }
-    if (hit) this.player.collide();
+    if (hit || shotHit) {
+      this.streak = 0;
+      this.tunnelClean = false;
+    }
+    this.player.hurt(damage);
+    this.trackProgress(prevS, hit || shotHit);
+    if (this.player.destroyed) this.startDeath();
 
     // Stop movement into a wall.
     if (Math.abs(this.u) >= maxU) this.velU = 0;
@@ -279,10 +430,20 @@ export class GameScene implements Scene {
         ));
 
     // Update world systems based on current progress.
-    this.world.update(this.s);
+    this.updateWorld(dt, this.held.has('Space'));
 
-    this.lasers?.update(dt, { position: this.renderer.camera.position, quaternion: this.renderer.camera.quaternion, s: this.s, speed: this.speed, firing: this.held.has('Space') });
+    // Position and orient the camera.
+    this.placeCamera(dt);
+  }
+
+  private updateWorld(dt: number, firing: boolean): void {
+    const world = this.world!;
+    world.update(this.s);
+
+    this.lasers?.update(dt, { position: this.renderer.camera.position, quaternion: this.renderer.camera.quaternion, s: this.s, speed: this.speed, firing });
     this.debris.update(dt);
+    this.wow.update(dt, this.renderer.camera, this.speed, this.debris);
+    this.hud.update(dt, this.player.health, this.score, this.s);
 
     if (this.enemies) {
       this.spawnTimer -= dt;
@@ -290,13 +451,84 @@ export class GameScene implements Scene {
         this.spawnTimer = Infinity;
         this.enemies.spawn();
       }
-      this.enemies.update(dt, this.s, this.world.obstacles);
+      this.enemies.update(dt, this.s, world.obstacles);
       for (const shot of this.enemies.shots) this.enemyLasers?.fire(shot);
     }
-    this.shotPending += this.enemyLasers?.update(dt, this.renderer.camera.position, this.s) ?? 0;
+    this.shotPending += (this.enemyLasers?.update(dt, this.renderer.camera.position, this.s) ?? 0) * ENEMY_BOLT_DAMAGE;
+    if (this.turrets) {
+      this.turrets.update(dt, this.renderer.camera.position, this.s, this.speed, world.obstacles);
+      for (const shot of this.turrets.shots) this.turretLasers?.fire(shot);
+    }
+    this.shotPending += (this.turretLasers?.update(dt, this.renderer.camera.position, this.s) ?? 0) * settings.turretBoltDamage;
+    if (this.wallTurrets) {
+      this.wallTurrets.update(dt, this.renderer.camera.position, this.s, this.speed, world.obstacles);
+      for (const shot of this.wallTurrets.shots) this.wallTurretLasers?.fire(shot);
+    }
+    this.shotPending += (this.wallTurretLasers?.update(dt, this.renderer.camera.position, this.s) ?? 0) * settings.turretBoltDamage;
+  }
 
-    // Position and orient the camera.
+  private addScore(points: number): void {
+    this.score += points;
+  }
+
+  private bonus(): void {
+    this.addScore(SCORE_BONUS);
+    this.wow.trigger();
+  }
+
+  /** Awards the tunnel and beam-run bonuses for what the ship has just flown past; `hit` is whether it was hurt this frame. */
+  private trackProgress(prevS: number, hit: boolean): void {
+    for (const o of this.world!.obstacles.range(prevS, this.s)) {
+      if (o.tunnelPart === 'start' && prevS < o.s0 && this.s >= o.s0) {
+        this.inTunnel = true;
+        this.tunnelClean = !hit && !this.hitIds.has(o.id);
+      } else if (o.tunnelPart === 'end' && this.inTunnel && prevS < o.s1 && this.s >= o.s1) {
+        this.inTunnel = false;
+        if (this.tunnelClean) this.bonus();
+      } else if (o.kind === 'bar' && !o.blocking && prevS < o.s1 && this.s >= o.s1 && !this.hitIds.has(o.id)) {
+        if (++this.streak >= BARRIER_STREAK) {
+          this.streak = 0;
+          this.bonus();
+        }
+      }
+    }
+  }
+
+  /** Blows the ship up: a burst of sparks and wall chunks, then the camera takes over (see `updateDeath`). */
+  private startDeath(): void {
+    if (this.deathT >= 0 || !this.world) return;
+    this.deathT = 0;
+    this.world.behind = VIEW_DISTANCE;
+    this.velU = 0;
+    this.velV = 0;
+    this.wow.reset();
+    const forward = this.world.path.sample(this.s, this.frame).forward;
+    for (let i = 0; i < DEATH_SPARKS + DEATH_CHUNKS; i++) {
+      this.push.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar(10 + Math.random() * 25).addScaledVector(forward, this.speed);
+      if (i < DEATH_SPARKS) this.debris.spawn(this.camPos, this.push);
+      else this.debris.spawnChunk(this.camPos, this.push, this.s, Math.random());
+    }
+    this.shake = 1;
+  }
+
+  /** After the ship is destroyed the world keeps scrolling while the camera climbs, turns round and looks back at the explosion. */
+  private updateDeath(dt: number): void {
+    this.deathT += dt;
+    this.s += this.speed * dt;
+    this.shotPending = 0;
+    this.driftHeading *= Math.exp(-2 * dt);
+    this.shake += ((this.deathT < 0.5 ? 1 : 0) - this.shake) * (1 - Math.exp(-SHAKE_DECAY * dt));
+    const ceiling = Math.max(rimHeight(this.s) + BACKDROP_ALTITUDE, terrainV(this.u, this.s) + 3);
+    this.v = Math.max(Math.min(this.v + DEATH_RISE_SPEED * dt, ceiling), terrainV(this.u, this.s) + 3);
+    this.updateWorld(dt, false);
     this.placeCamera(dt);
+    if (this.deathT >= DEATH_TEXT_AT) this.backdrop.showBanner(true);
+    if (this.deathT >= DEATH_END_AT && this.world) {
+      this.world.behind = TRENCH_BEHIND;
+      this.backdrop.adopt({ world: this.world, s: this.s, u: this.u, v: this.v });
+      this.handedOver = true;
+      this.go('gameOver');
+    }
   }
 
 
@@ -341,10 +573,15 @@ export class GameScene implements Scene {
       (1 - Math.exp(-settings.bankResponse * dt));
 
     // Orient camera to follow trench pitch and yaw,
-    // while applying ship banking as roll.
+    // while applying ship banking as roll. After the ship is destroyed it turns round and looks back down at the wreckage.
+    const turnOut = this.deathT < 0 ? 0 : THREE.MathUtils.smoothstep(this.deathT, 0, DEATH_TURN_TIME);
+    const turnBack = this.deathT < 0 ? 0 : THREE.MathUtils.smoothstep(this.deathT, DEATH_RETURN_AT, DEATH_END_AT);
+    // 1 while looking back at the wreckage; the two turns together are a full circle, ending facing forward again.
+    const lookBack = turnOut - turnBack;
+    const yaw = -(f.yaw + this.driftHeading) + Math.PI * (turnOut + turnBack);
     cam.rotation.set(
-      f.pitch * PITCH_FOLLOW,
-      -(f.yaw + this.driftHeading),
+      f.pitch * PITCH_FOLLOW * (1 - lookBack) - DEATH_LOOK_DOWN * lookBack - BACKDROP_PITCH * turnBack,
+      yaw,
       this.roll,
       'YXZ'
     );
@@ -362,7 +599,7 @@ export class GameScene implements Scene {
         this.aheadFrame
       ).pos,
       dt,
-      -(f.yaw + this.driftHeading),
+      yaw,
     );
 
     // Apply collision shake to camera position and rotation.

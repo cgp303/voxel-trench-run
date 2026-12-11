@@ -33,6 +33,43 @@ export const settings = {
   tunnelGapHeight: 14,
   /** Tunnel length (metres). */
   tunnelLength: 120,
+  /** Distant ships and turrets fade to dark silhouettes. */
+  silhouettes: true,
+  /** Glow effects layer (lasers, sparks). */
+  bloom: true,
+  bloomStrength: 1.2,
+  bloomRadius: 0.5,
+  /** Gun turrets on the vertical walls, in facing pairs. */
+  wallTurrets: true,
+  /** Distance along the path between pairs (metres). */
+  wallTurretInterval: 40,
+  /** Most parallel rows of wall turrets; rows above the first need a wall taller than 50 m. */
+  wallTurretRows: 2,
+  /** Per 800 m block: chance of a stretch cleared of obstacles and filled with wall turrets, and of one cleared of both. */
+  zoneTurretChance: 0.5,
+  zoneQuietChance: 0.15,
+  /** Average length of those stretches (metres). */
+  zoneLength: 300,
+  /** Gun turrets along the ground in valley stretches. */
+  turrets: true,
+  /** Distance from the ship (metres) at which a turret wakes up and opens fire. */
+  turretRange: 260,
+  /** Average distance along the path between turret slots (metres). */
+  turretSpacing: 30,
+  /** Chance that a slot gets a turret. */
+  turretChance: 0.7,
+  /** Hit points of a turret; a player bolt does 5, so the default dies to one hit. */
+  turretHp: 5,
+  /** Damage of one turret bolt to the player (the ship has 100). */
+  turretBoltDamage: 1,
+  /** Debug: the ship takes no damage. */
+  immortal: false,
+  /** Volleys per second while firing (both guns fire together). */
+  turretFireRate: 6,
+  /** Aim accuracy of a turret's burst, 0 (wild) to 1 (dead on the ship). */
+  turretAccuracy: 0.88,
+  /** How well a turret follows the ship while firing a burst: 0 holds the aim point fixed, 1 tracks it closely. */
+  turretTracking: 0,
 };
 
 try {

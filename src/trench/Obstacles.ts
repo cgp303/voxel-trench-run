@@ -1,6 +1,7 @@
 import { FORWARD_SPEED, MAX_LATERAL_SPEED, MAX_VERTICAL_SPEED } from '../config/constants.ts';
 import { Rng } from '../util/Rng.ts';
 import { TRENCH_WIDTH, floorDrop, rimHeight, slopeWidth } from './TrenchPath.ts';
+import { ZONE_MARGIN, type ZoneMap } from './Zones.ts';
 
 export type ObstacleKind = 'bar' | 'partial' | 'gate' | 'solid' | 'tunnel';
 
@@ -43,6 +44,8 @@ export interface Obstacle {
   gv: number;
   /** Tunnel sections only: half the width and height of the opening centred on (gu, gv); its inside faces are drawn darker with a centre stripe. */
   gap?: { halfW: number; halfH: number };
+  /** Tunnel sections only: the first section is the entrance, the last one the exit. */
+  tunnelPart?: 'start' | 'end';
 }
 
 export interface ObstacleParams {
@@ -59,6 +62,8 @@ export interface ObstacleParams {
   tunnelGapHeight: number;
   /** Tunnel length in metres. */
   tunnelLength: number;
+  /** Stretches kept free of obstacles (for turret arrays and dogfights). */
+  zones: ZoneMap;
 }
 
 /** Bumped whenever obstacle settings change, so the world rebuilds its field. */
@@ -122,6 +127,10 @@ export class ObstacleField {
 
   private readonly params: ObstacleParams;
 
+  public get zones(): ZoneMap {
+    return this.params.zones;
+  }
+
   constructor(seed: number, params: ObstacleParams) {
     this.params = params;
     this.rng = new Rng(seed ^ 0x5bd1e995);
@@ -157,6 +166,7 @@ export class ObstacleField {
     const blockRoll = this.rng.next();
     const tunnelRoll = this.rng.next();
     if (s < this.nextFree) return;
+    if (this.params.zones.overlaps(s - 6, s + 6, ZONE_MARGIN)) return;
     if (this.params.tunnels && tunnelRoll < this.params.tunnelChance && this.buildTunnel(s)) return;
     if (roll > this.params.density) return;
     if (!this.fits(s)) {
@@ -193,6 +203,7 @@ export class ObstacleField {
    */
   private buildTunnel(s0: number): boolean {
     const length = this.params.tunnelLength;
+    if (this.params.zones.overlaps(s0 - 6, s0 + length + TUNNEL_SECTION + TUNNEL_EXIT_CLEAR, ZONE_MARGIN)) return false;
     const gw = Math.round(this.params.tunnelGapWidth);
     const gh = Math.round(this.params.tunnelGapHeight);
     let floorMax = -Infinity;
@@ -237,6 +248,8 @@ export class ObstacleField {
       }
       const o = makeObstacle(--this.extraSeq, 'tunnel', false, sc, TUNNEL_SECTION, rects.filter((r) => r.u1 - r.u0 > 0.1 && r.v1 - r.v0 > 0.1), gu, gv);
       o.gap = { halfW: gw / 2, halfH: gh / 2 };
+      if (k === 0) o.tunnelPart = 'start';
+      else if ((k + 1) * TUNNEL_STEP >= length) o.tunnelPart = 'end';
       this.list.push(o);
     }
     this.lastS = s0 + length;
@@ -255,7 +268,7 @@ export class ObstacleField {
     const count = 1 + Math.floor(this.rng.next() * BEAM_RUN_MAX);
     let s = s0;
     for (let k = 0; k < count; k++, s += BEAM_RUN_SPACING) {
-      if (!this.fitsBeam(s)) break;
+      if (!this.fitsBeam(s) || this.params.zones.overlaps(s - 6, s + 6, ZONE_MARGIN)) break;
       const ds = s - this.lastS;
       const ru = REACH * MAX_LATERAL_SPEED * ds / FORWARD_SPEED;
       const rv = REACH * MAX_VERTICAL_SPEED * ds / FORWARD_SPEED;

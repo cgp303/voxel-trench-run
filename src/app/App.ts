@@ -2,6 +2,7 @@ import { GAME_OVER_MS, SCENE_DURATION_MS } from '../config/constants.ts';
 import { SceneManager } from '../game/SceneManager.ts';
 import type { Scene, SceneId } from '../screens/Scene.ts';
 import { GameScene } from '../screens/GameScene.ts';
+import { Backdrop } from '../game/Backdrop.ts';
 import { TimedScene } from '../screens/TimedScene.ts';
 import { Renderer } from '../scene/Renderer.ts';
 import { FpsCounter } from '../ui/FpsCounter.ts';
@@ -14,13 +15,14 @@ import { bumpObstacles } from '../trench/Obstacles.ts';
 
 export class App {
   private readonly renderer = new Renderer();
+  private readonly backdrop = new Backdrop(this.renderer);
   private readonly fps = new FpsCounter();
   /** Scene flow: loading (once) -> highScore -> gameTitle -> highScore ... Enter starts Game; Escape ends it. */
   private readonly scenes = new SceneManager({
     loading: new TimedScene({ durationMs: SCENE_DURATION_MS, next: 'highScore' }),
     highScore: new TimedScene({ durationMs: SCENE_DURATION_MS, next: 'gameTitle', keys: { Enter: 'game' } }),
     gameTitle: new TimedScene({ durationMs: SCENE_DURATION_MS, next: 'highScore', keys: { Enter: 'game' } }),
-    game: new GameScene(this.renderer),
+    game: new GameScene(this.renderer, this.backdrop),
     gameOver: new TimedScene({ durationMs: GAME_OVER_MS, next: 'highScore' }),
   } satisfies Record<SceneId, Scene>);
   private lastMs = 0;
@@ -34,6 +36,10 @@ export class App {
     panel.addCheckbox('Smooth far fade', settings.smoothFade, (checked) => {
       settings.smoothFade = checked;
       fadeSmooth.value = checked ? 1 : 0;
+      saveSettings();
+    });
+    panel.addCheckbox('Immortal', settings.immortal, (checked) => {
+      settings.immortal = checked;
       saveSettings();
     });
     panel.addCheckbox('Invert up/down', settings.invertY, (checked) => {
@@ -90,6 +96,85 @@ export class App {
       bumpObstacles();
       saveSettings();
     }, 10);
+    panel.addCheckbox('Bloom (glow layer)', settings.bloom, (checked) => {
+      settings.bloom = checked;
+      saveSettings();
+    });
+    panel.addSlider('Bloom strength', 0.2, 3, settings.bloomStrength, (v) => {
+      settings.bloomStrength = v;
+      saveSettings();
+    }, 0.1);
+    panel.addSlider('Bloom radius', 0, 1, settings.bloomRadius, (v) => {
+      settings.bloomRadius = v;
+      saveSettings();
+    }, 0.05);
+    panel.addCheckbox('Distant silhouettes', settings.silhouettes, (checked) => {
+      settings.silhouettes = checked;
+      saveSettings();
+    });
+    panel.addCheckbox('Turrets', settings.turrets, (checked) => {
+      settings.turrets = checked;
+      saveSettings();
+    });
+    panel.addSlider('Turret range m', 80, 500, settings.turretRange, (v) => {
+      settings.turretRange = v;
+      saveSettings();
+    }, 10);
+    panel.addSlider('Turret spacing m', 12, 120, settings.turretSpacing, (v) => {
+      settings.turretSpacing = v;
+      saveSettings();
+    }, 2);
+    panel.addSlider('Turret chance', 0.1, 1, settings.turretChance, (v) => {
+      settings.turretChance = v;
+      saveSettings();
+    }, 0.05);
+    panel.addSlider('Turret health', 5, 400, settings.turretHp, (v) => {
+      settings.turretHp = v;
+      saveSettings();
+    }, 5);
+    panel.addSlider('Turret bolt damage', 1, 30, settings.turretBoltDamage, (v) => {
+      settings.turretBoltDamage = v;
+      saveSettings();
+    });
+    panel.addSlider('Turret fire rate', 1, 12, settings.turretFireRate, (v) => {
+      settings.turretFireRate = v;
+      saveSettings();
+    });
+    panel.addSlider('Turret accuracy', 0, 1, settings.turretAccuracy, (v) => {
+      settings.turretAccuracy = v;
+      saveSettings();
+    }, 0.02);
+    panel.addSlider('Turret tracking', 0, 1, settings.turretTracking, (v) => {
+      settings.turretTracking = v;
+      saveSettings();
+    }, 0.05);
+    panel.addCheckbox('Wall turrets', settings.wallTurrets, (checked) => {
+      settings.wallTurrets = checked;
+      saveSettings();
+    });
+    panel.addSlider('Wall turret interval m', 20, 100, settings.wallTurretInterval, (v) => {
+      settings.wallTurretInterval = v;
+      saveSettings();
+    }, 2);
+    panel.addSlider('Wall turret rows', 1, 4, settings.wallTurretRows, (v) => {
+      settings.wallTurretRows = v;
+      saveSettings();
+    });
+    panel.addSlider('Turret zone chance', 0, 1, settings.zoneTurretChance, (v) => {
+      settings.zoneTurretChance = v;
+      bumpObstacles();
+      saveSettings();
+    }, 0.05);
+    panel.addSlider('Quiet zone chance', 0, 1, settings.zoneQuietChance, (v) => {
+      settings.zoneQuietChance = v;
+      bumpObstacles();
+      saveSettings();
+    }, 0.05);
+    panel.addSlider('Zone length m', 100, 600, settings.zoneLength, (v) => {
+      settings.zoneLength = v;
+      bumpObstacles();
+      saveSettings();
+    }, 20);
     panel.addSlider('Lateral guidance', 0, 1, settings.guidance, (v) => {
       settings.guidance = v;
       saveSettings();
@@ -109,7 +194,9 @@ export class App {
     window.addEventListener('keydown', (event) => {
       if (!event.repeat) this.scenes.key(event.code);
     });
-    this.scenes.go(new URLSearchParams(location.search).has('game') ? 'game' : 'loading');
+    const params = new URLSearchParams(location.search);
+    if (!params.has('game')) this.backdrop.start(1);
+    this.scenes.go(params.has('game') ? 'game' : 'loading');
     requestAnimationFrame(this.frame);
   }
 
@@ -118,6 +205,7 @@ export class App {
     const dt = this.lastMs === 0 ? 0 : Math.min((nowMs - this.lastMs) / 1000, 0.1);
     this.lastMs = nowMs;
     this.scenes.update(dt);
+    this.backdrop.update(dt);
     this.renderer.render();
     this.fps.tick(nowMs);
   };

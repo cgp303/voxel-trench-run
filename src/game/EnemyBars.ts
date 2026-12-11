@@ -29,7 +29,7 @@ export class EnemyBars {
     geometry.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(this.alpha, 1).setUsage(THREE.DynamicDrawUsage));
     const material = new THREE.ShaderMaterial({
       transparent: true,
-      depthTest: false,
+      depthTest: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       vertexShader: /* glsl */ `
@@ -66,6 +66,7 @@ export class EnemyBars {
     this.mesh = new THREE.InstancedMesh(geometry, material, MAX_BARS);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 10;
+    this.mesh.userData.noBloom = true;
     this.mesh.count = 0;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BLOOM_LAYER } from '../scene/Bloom.ts';
 import { cellAt, type ObstacleField } from '../trench/Obstacles.ts';
 import { newFrame, terrainV, type TrenchPath } from '../trench/TrenchPath.ts';
 import { meshVox, type VoxModel, type VoxOrientation } from '../voxel/VoxModel.ts';
@@ -147,6 +148,7 @@ export class Wreckage {
       MAX_EMBERS,
     );
     this.embers.frustumCulled = false;
+    this.embers.layers.enable(BLOOM_LAYER);
     for (let i = 0; i < MAX_EMBERS; i++) {
       this.embers.setMatrixAt(i, this.m);
       this.embers.setColorAt(i, WHITE);
