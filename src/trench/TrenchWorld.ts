@@ -43,6 +43,8 @@ export class TrenchWorld {
   public obstacles: ObstacleField;
   /** How far behind the viewer terrain is kept built; raise it while the camera looks back. */
   public behind = TRENCH_BEHIND;
+  /** True for the demo flight: no barriers or tunnels, whatever the settings say. Settings themselves are untouched. */
+  private empty = false;
   private readonly obstacleMeshes = new Map<number, { mesh: THREE.Mesh; revision: number }>();
   private readonly seed: number;
 
@@ -54,17 +56,24 @@ export class TrenchWorld {
 
   private makeField(): ObstacleField {
     return new ObstacleField(this.seed, {
-      enabled: settings.obstacles,
+      enabled: settings.obstacles && !this.empty,
       minWall: settings.obstacleMinWall,
       spacing: Math.max(60, settings.obstacleSpacing),
       density: settings.obstacleDensity,
-      tunnels: settings.tunnels,
+      tunnels: settings.tunnels && !this.empty,
       tunnelChance: settings.tunnelChance,
       tunnelGapWidth: settings.tunnelGapWidth,
       tunnelGapHeight: settings.tunnelGapHeight,
       tunnelLength: settings.tunnelLength,
       zones: new ZoneMap(this.seed, { turretChance: settings.zoneTurretChance, quietChance: settings.zoneQuietChance, length: settings.zoneLength }),
     });
+  }
+
+  public setEmpty(empty: boolean): void {
+    if (this.empty === empty) return;
+    this.empty = empty;
+    this.obstacles = this.makeField();
+    this.clearObstacles();
   }
 
   public setMode(mode: RenderMode): void {

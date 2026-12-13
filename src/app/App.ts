@@ -4,6 +4,10 @@ import type { Scene, SceneId } from '../screens/Scene.ts';
 import { GameScene } from '../screens/GameScene.ts';
 import { Backdrop } from '../game/Backdrop.ts';
 import { TimedScene } from '../screens/TimedScene.ts';
+import { HighScoreScene } from '../screens/HighScoreScene.ts';
+import { EntryScene } from '../screens/EntryScene.ts';
+import { TitleScene } from '../screens/TitleScene.ts';
+import { ScoreBonusScene } from '../screens/ScoreBonusScene.ts';
 import { Renderer } from '../scene/Renderer.ts';
 import { FpsCounter } from '../ui/FpsCounter.ts';
 import { DebugPanel } from '../ui/DebugPanel.ts';
@@ -20,10 +24,12 @@ export class App {
   /** Scene flow: loading (once) -> highScore -> gameTitle -> highScore ... Enter starts Game; Escape ends it. */
   private readonly scenes = new SceneManager({
     loading: new TimedScene({ durationMs: SCENE_DURATION_MS, next: 'highScore' }),
-    highScore: new TimedScene({ durationMs: SCENE_DURATION_MS, next: 'gameTitle', keys: { Enter: 'game' } }),
-    gameTitle: new TimedScene({ durationMs: SCENE_DURATION_MS, next: 'highScore', keys: { Enter: 'game' } }),
+    highScore: new HighScoreScene(),
+    gameTitle: new TitleScene(),
     game: new GameScene(this.renderer, this.backdrop),
-    gameOver: new TimedScene({ durationMs: GAME_OVER_MS, next: 'highScore' }),
+    gameOver: new TimedScene({ durationMs: GAME_OVER_MS, next: 'scoreBonus' }),
+    scoreBonus: new ScoreBonusScene(),
+    entry: new EntryScene(),
   } satisfies Record<SceneId, Scene>);
   private lastMs = 0;
 

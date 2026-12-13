@@ -1,4 +1,4 @@
-export type SceneId = 'loading' | 'highScore' | 'gameTitle' | 'game' | 'gameOver';
+export type SceneId = 'loading' | 'highScore' | 'gameTitle' | 'game' | 'gameOver' | 'scoreBonus' | 'entry';
 
 export type GoFn = (id: SceneId) => void;
 

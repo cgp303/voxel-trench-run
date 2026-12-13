@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import type { Renderer } from '../scene/Renderer.ts';
 import { glows } from '../scene/Bloom.ts';
 import { settings } from '../config/settings.ts';
-import { FORWARD_SPEED, MAX_LATERAL_SPEED, MAX_VERTICAL_SPEED } from '../config/constants.ts';
-import { Player } from '../game/Player.ts';
+import { FORWARD_SPEED, MAX_VERTICAL_SPEED, PLAYER_LATERAL_SPEED, PLAYER_RESPONSE } from '../config/constants.ts';
+import { MAX_HEALTH, Player } from '../game/Player.ts';
+import { highScores } from '../game/HighScores.ts';
 import type { Debris } from '../game/Debris.ts';
 import { Lasers } from '../game/Lasers.ts';
 import { EnemyLasers, ENEMY_BOLT_DAMAGE } from '../game/EnemyLasers.ts';
@@ -12,14 +13,13 @@ import { Turrets } from '../game/Turrets.ts';
 import { Wow } from '../game/Wow.ts';
 import { BACKDROP_ALTITUDE, BACKDROP_PITCH, PITCH_FOLLOW, type Backdrop } from '../game/Backdrop.ts';
 import { Hud } from '../ui/Hud.ts';
-import { blockedAt, SHIP_RADIUS } from '../trench/Obstacles.ts';
+import { blockedAt, holeOverlap, SHIP_RADIUS } from '../trench/Obstacles.ts';
 import type { Sky } from '../trench/Sky.ts';
-import { TRENCH_WIDTH, newFrame, rimHeight, slopeWidth, terrainV } from '../trench/TrenchPath.ts';
+import { TRENCH_WIDTH, floorDrop, newFrame, rimHeight, slopeWidth, terrainV } from '../trench/TrenchPath.ts';
 import { TrenchWorld, TRENCH_BEHIND } from '../trench/TrenchWorld.ts';
 import { VIEW_DISTANCE, type RenderMode } from '../trench/TrenchMaterial.ts';
 import type { GoFn, Scene } from './Scene.ts';
 
-const RESPONSE = 9;
 const TURRET_BOLT_CORE = 0xd8ecff;
 const TURRET_BOLT_GLOW = 0x1e6bff;
 const WALL_BOLT_CORE = 0xffe0d8;
@@ -48,7 +48,16 @@ const SHAKE_DECAY = 8;
 
 // Damage per source (the ship has 100 health), and the minimum time between scrape damage ticks.
 const BARRIER_DAMAGE = 10;
-const TUNNEL_ENTRANCE_DAMAGE = 20;
+const TUNNEL_ENTRANCE_MIN_DAMAGE = 10;
+/** Share of the ship over the opening at which the entrance damage bottoms out at the minimum. */
+const TUNNEL_ENTRANCE_FULL_OVERLAP = 0.6;
+const TUNNEL_BONUS_HEALTH = 20;
+
+/** Hitting the entrance wall: no overlap with the opening is fatal, mostly over it costs the minimum, linear in between. */
+function tunnelEntranceDamage(overlap: number): number {
+  const t = Math.min(1, overlap / TUNNEL_ENTRANCE_FULL_OVERLAP);
+  return MAX_HEALTH - (MAX_HEALTH - TUNNEL_ENTRANCE_MIN_DAMAGE) * t;
+}
 const SCRAPE_DAMAGE = 1;
 const SCRAPE_INTERVAL = 0.25;
 
@@ -60,6 +69,9 @@ const SCORE_GROUND_TURRET_HIT = 2000;
 const SCORE_BONUS = 5000;
 /** Beams passed cleanly in a row for the bonus. */
 const BARRIER_STREAK = 5;
+/** Beams must be flown under in a trench at most this high (m), and all five fall within this stretch (m). */
+const BARRIER_MAX_WALL = 30;
+const BARRIER_RUN_LENGTH = 150;
 
 // Game over: after the ship is destroyed the camera climbs, turns to look back at the wreckage, holds, then turns round again
 // to face down the trench and the flight is handed to the backdrop.
@@ -127,6 +139,7 @@ export class GameScene implements Scene {
   private readonly hitIds = new Set<number>();
   /** Beams passed cleanly in a row. */
   private streak = 0;
+  private streakS0 = 0;
   private inTunnel = false;
   private tunnelClean = false;
   /** Seconds since the ship was destroyed, or -1 while it is flying. */
@@ -149,6 +162,7 @@ export class GameScene implements Scene {
     this.scrapeT = 0;
     this.hitIds.clear();
     this.streak = 0;
+    this.streakS0 = 0;
     this.inTunnel = false;
     this.tunnelClean = false;
     this.deathT = -1;
@@ -232,6 +246,8 @@ export class GameScene implements Scene {
     window.removeEventListener('keydown', this.onDown);
     window.removeEventListener('keyup', this.onUp);
     this.held.clear();
+    highScores.pending = this.score;
+    highScores.distance = this.s;
     this.hud.show(false);
     this.wow.reset();
     this.renderer.scene.remove(this.wow.sprite);
@@ -313,11 +329,11 @@ export class GameScene implements Scene {
 
     // Exponential smoothing factor.
     // Produces framerate-independent acceleration/deceleration.
-    const k = 1 - Math.exp(-RESPONSE * dt);
+    const k = 1 - Math.exp(-PLAYER_RESPONSE * dt);
 
     // Smoothly move current lateral/vertical velocity
     // toward the desired velocity based on player input.
-    this.velU += (ax * MAX_LATERAL_SPEED - this.velU) * k;
+    this.velU += (ax * PLAYER_LATERAL_SPEED - this.velU) * k;
     this.velV += (ay * MAX_VERTICAL_SPEED - this.velV) * k;
 
     // Forward speed is constant: obstacles never slow the ship.
@@ -384,7 +400,7 @@ export class GameScene implements Scene {
       hit = true;
       this.lasers?.smash(o, this.u, this.v, this.s);
       if (o.tunnelPart !== 'start' && o.kind === 'tunnel') scraping = true;
-      else if (!this.hitIds.has(o.id)) damage += o.tunnelPart === 'start' ? TUNNEL_ENTRANCE_DAMAGE : BARRIER_DAMAGE;
+      else if (!this.hitIds.has(o.id)) damage += o.tunnelPart === 'start' ? tunnelEntranceDamage(holeOverlap(o, this.u, this.v, SHIP_RADIUS)) : BARRIER_DAMAGE;
       this.hitIds.add(o.id);
     }
     if (this.hitIds.size > 400) this.hitIds.clear();
@@ -484,8 +500,18 @@ export class GameScene implements Scene {
         this.tunnelClean = !hit && !this.hitIds.has(o.id);
       } else if (o.tunnelPart === 'end' && this.inTunnel && prevS < o.s1 && this.s >= o.s1) {
         this.inTunnel = false;
-        if (this.tunnelClean) this.bonus();
-      } else if (o.kind === 'bar' && !o.blocking && prevS < o.s1 && this.s >= o.s1 && !this.hitIds.has(o.id)) {
+        if (this.tunnelClean) {
+          this.bonus();
+          this.player.heal(TUNNEL_BONUS_HEALTH);
+        }
+      } else if (o.kind === 'bar' && !o.blocking && prevS < o.s1 && this.s >= o.s1) {
+        // Only beams flown under in a trench at most BARRIER_MAX_WALL high count, and all five must fit within BARRIER_RUN_LENGTH.
+        const mid = (o.s0 + o.s1) / 2;
+        const lowWall = rimHeight(mid) + floorDrop(mid) <= BARRIER_MAX_WALL;
+        const clean = !this.hitIds.has(o.id) && o.passUnder === true && this.v < o.gv && lowWall;
+        if (!clean || o.s1 - this.streakS0 > BARRIER_RUN_LENGTH) this.streak = 0;
+        if (!clean) continue;
+        if (this.streak === 0) this.streakS0 = o.s0;
         if (++this.streak >= BARRIER_STREAK) {
           this.streak = 0;
           this.bonus();

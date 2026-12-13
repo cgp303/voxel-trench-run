@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Renderer } from '../scene/Renderer.ts';
-import { FORWARD_SPEED } from '../config/constants.ts';
+import { FORWARD_SPEED, GAME_OVER_MS } from '../config/constants.ts';
 import { Debris } from './Debris.ts';
 import { Sky } from '../trench/Sky.ts';
 import { TRENCH_BEHIND, TrenchWorld } from '../trench/TrenchWorld.ts';
@@ -12,8 +12,10 @@ export const BACKDROP_ALTITUDE = 20;
 export const BACKDROP_PITCH = 0.25;
 /** Pitch follows the path's slope by this fraction. */
 export const PITCH_FOLLOW = 0.6;
+/** The demo flight cruises this far above the ground under it, easing down from the handover height. */
+const GROUND_CLEARANCE = 20;
 /** How long GAME OVER stays up after the game hands over. */
-const BANNER_HOLD = 4.5;
+const BANNER_HOLD = GAME_OVER_MS / 1000;
 
 /** What the game hands over when it ends, so the flight carries on unbroken. */
 export interface FlightState {
@@ -49,9 +51,9 @@ export class Backdrop {
       right: '0',
       top: '45%',
       textAlign: 'center',
-      font: 'bold 72px monospace',
-      color: '#ff2a8a',
-      textShadow: '0 0 16px #ff2a8a',
+      font: 'bold 144px monospace',
+      color: '#39ff14',
+      textShadow: '0 0 16px #39ff14',
       display: 'none',
       pointerEvents: 'none',
     });
@@ -70,10 +72,11 @@ export class Backdrop {
     this.stop();
     const world = new TrenchWorld(Math.floor(Math.random() * 1e9));
     world.setMode(mode);
+    world.setEmpty(true);
     world.update(0, true);
     this.s = 0;
     this.u = 0;
-    this.v = rimHeight(0) + BACKDROP_ALTITUDE;
+    this.v = terrainV(0, 0) + GROUND_CLEARANCE;
     this.attach(world);
   }
 
@@ -84,6 +87,7 @@ export class Backdrop {
     this.u = state.u;
     this.v = state.v;
     state.world.behind = TRENCH_BEHIND;
+    state.world.setEmpty(true);
     this.attach(state.world);
     this.bannerEl.style.display = 'block';
     this.banner = BANNER_HOLD;
@@ -111,8 +115,8 @@ export class Backdrop {
     this.s += FORWARD_SPEED * dt;
     const k = 1 - Math.exp(-dt);
     this.u += (0 - this.u) * k;
-    const target = Math.max(rimHeight(this.s) + BACKDROP_ALTITUDE, terrainV(this.u, this.s) + 3);
-    this.v += (target - this.v) * k;
+    const target = terrainV(this.u, this.s + 20) + GROUND_CLEARANCE;
+    this.v += (target - this.v) * (1 - Math.exp(-0.6 * dt));
     world.update(this.s);
     this.debris.update(dt);
     if (this.banner > 0) {

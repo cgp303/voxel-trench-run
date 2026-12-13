@@ -18,6 +18,11 @@ export class Player {
     this.damage = 0;
   }
 
+  /** Restores health, up to the maximum. */
+  public heal(amount: number): void {
+    this.damage = Math.max(0, this.damage - amount);
+  }
+
   /** Applies damage; returns true if it counted (not while immortal or already destroyed). */
   public hurt(amount: number): boolean {
     if (settings.immortal || amount <= 0 || this.destroyed) return false;

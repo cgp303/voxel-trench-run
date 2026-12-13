@@ -46,6 +46,8 @@ export interface Obstacle {
   gap?: { halfW: number; halfH: number };
   /** Tunnel sections only: the first section is the entrance, the last one the exit. */
   tunnelPart?: 'start' | 'end';
+  /** Beams only: true if the clear way is below the beam, false if above. */
+  passUnder?: boolean;
 }
 
 export interface ObstacleParams {
@@ -325,9 +327,11 @@ export class ObstacleField {
     const rects: Rect[] = [];
     let gu: number | null;
     let gv: number | null;
+    let passUnder: boolean | undefined;
     if (kind === 'bar') {
       // A hexagonal beam across the trench with a clear way under or over it.
       const under = this.rng.next() < 0.5;
+      passUnder = under;
       gu = this.pick(-maxU, maxU, this.lastU, ru);
       gv = under
         ? this.pick(floor + GAP_HALF, top - GAP_HALF - HEX_HEIGHT, this.lastV, rv)
@@ -355,7 +359,9 @@ export class ObstacleField {
         { u0: -wide, u1: wide, v0: gv + GATE_GAP_HALF, v1: top + ABOVE_RIM },
       );
     }
-    return makeObstacle(id, kind, false, s, kind === 'bar' ? HEX_LENGTH : THICKNESS, rects.filter((r) => r.u1 - r.u0 > 0.1 && r.v1 - r.v0 > 0.1), gu, gv);
+    const made = makeObstacle(id, kind, false, s, kind === 'bar' ? HEX_LENGTH : THICKNESS, rects.filter((r) => r.u1 - r.u0 > 0.1 && r.v1 - r.v0 > 0.1), gu, gv);
+    made.passUnder = passUnder;
+    return made;
   }
 }
 
@@ -419,6 +425,14 @@ export function blockedAt(o: Obstacle, u: number, v: number, radius: number): bo
   const j1 = Math.min(g.nv - 1, Math.floor(v + radius - g.v0));
   for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (g.cols[j * g.nu + i] > 0) return true;
   return false;
+}
+
+/** Fraction (0..1) of the ship's square footprint at (u, v) that lies inside the tunnel opening of `o`. */
+export function holeOverlap(o: Obstacle, u: number, v: number, radius: number): number {
+  if (!o.gap) return 0;
+  const w = Math.min(u + radius, o.gu + o.gap.halfW) - Math.max(u - radius, o.gu - o.gap.halfW);
+  const h = Math.min(v + radius, o.gv + o.gap.halfH) - Math.max(v - radius, o.gv - o.gap.halfH);
+  return w > 0 && h > 0 ? (w * h) / (4 * radius * radius) : 0;
 }
 
 const SLIDE_DIRECTIONS: Array<[number, number]> = [[0, 1], [0, -1], [1, 0], [-1, 0], [0.7071, 0.7071], [-0.7071, 0.7071], [0.7071, -0.7071], [-0.7071, -0.7071]];
