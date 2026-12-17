@@ -1,7 +1,9 @@
 import * as THREE from 'three';
+import { INTRO_CLEAR_M } from '../config/constants.ts';
 import { settings } from '../config/settings.ts';
+import { difficulty } from './Difficulty.ts';
 import type { ObstacleField } from '../trench/Obstacles.ts';
-import { TRENCH_WIDTH, floorDrop, newFrame, rimHeight, slopeWidth, terrainV, valleyBlend, type TrenchPath } from '../trench/TrenchPath.ts';
+import { floorDrop, halfWidth, newFrame, pinchedBetween, rimHeight, slopeWidth, terrainV, valleyBlend, type TrenchPath } from '../trench/TrenchPath.ts';
 import { Rng } from '../util/Rng.ts';
 import { extractMuzzles, loadVox, meshVox } from '../voxel/VoxModel.ts';
 import type { EnemyShot } from './EnemyLasers.ts';
@@ -36,7 +38,6 @@ const MAX_WALL_TURRETS = 120;
 const WALL_MIN_PITCH = 0;
 const WALL_MAX_PITCH = 1.45;
 
-const HALF = TRENCH_WIDTH / 2;
 /** Turrets are placed from this far out from the flat floor, searching outwards for level ground. */
 const EDGE_MARGIN = 4;
 const SEARCH_REACH = 44;
@@ -119,6 +120,8 @@ export class Turrets {
   public readonly group = new THREE.Group();
   /** Bolts fired during the latest update; the owner passes them on to the turret EnemyLasers. */
   public readonly shots: EnemyShot[] = [];
+  /** Called with the turret's position when one is destroyed. */
+  public onDestroyed: ((pos: THREE.Vector3) => void) | null = null;
   private readonly list: Turret[] = [];
   private readonly rng: Rng;
   private readonly frame = newFrame();
@@ -231,10 +234,11 @@ export class Turrets {
 
   /** Tries to stand a turret at distance `s` on one side: the level ground nearest the track, else the least sloped within reach. */
   private place(s: number, side: number): boolean {
-    if (valleyBlend(s) < 0.15) return false;
+    if (valleyBlend(s) < 0.15 || s < INTRO_CLEAR_M) return false;
     const slope = slopeWidth(s) * 0.9;
+    const hw = halfWidth(s);
     let best: { u: number; lo: number; hi: number } | null = null;
-    for (let a = HALF + EDGE_MARGIN; a - HALF + this.halfX <= Math.min(slope, SEARCH_REACH + HALF); a += SEARCH_STEP) {
+    for (let a = hw + EDGE_MARGIN; a - hw + this.halfX <= Math.min(slope, SEARCH_REACH + hw); a += SEARCH_STEP) {
       const [lo, hi] = this.spread(side * a, s);
       if (!best || hi - lo < best.hi - best.lo) best = { u: side * a, lo, hi };
       if (hi - lo <= FLAT_TOLERANCE) break;
@@ -269,14 +273,17 @@ export class Turrets {
   /** Stands turrets on one wall at distance `s`, one per row; rows above the first only where the wall is tall enough to keep them well apart. */
   private placeWallRows(s: number, side: number, obstacles: ObstacleField): void {
     const reach = this.halfZ + 1;
+    if (s < INTRO_CLEAR_M) return;
     for (const ds of [-reach, 0, reach]) if (valleyBlend(s + ds) > WALL_SHEER) return;
+    if (pinchedBetween(s - reach, s + reach, 10)) return;
     if (obstacles.range(s - reach - 2, s + reach + 2).length > 0) return;
     const floor = Math.max(...[-reach, 0, reach].map((ds) => -floorDrop(s + ds)));
     const rim = Math.min(...[-reach, 0, reach].map((ds) => rimHeight(s + ds)));
     const f = this.path.sample(s, this.frame);
     const normal = new THREE.Vector3();
     const x = new THREE.Vector3();
-    for (let row = 0; row < settings.wallTurretRows && this.list.length < MAX_WALL_TURRETS; row++) {
+    const rows = Math.min(4, settings.wallTurretRows + Math.floor(difficulty.gain('wallRows') + 1e-6));
+    for (let row = 0; row < rows && this.list.length < MAX_WALL_TURRETS; row++) {
       if (row > 0 && rim - floor <= WALL_TALL) break;
       const v = WALL_ROW_V + row * WALL_ROW_GAP;
       if (v - WALL_MARGIN < floor || v + WALL_MARGIN > rim) continue;
@@ -286,7 +293,7 @@ export class Turrets {
       this.basis.makeBasis(x, normal, f.up);
 
       const t = new Turret(s, side, 0);
-      t.pos.copy(f.pos).addScaledVector(f.right, side * HALF).addScaledVector(f.up, v).addScaledVector(normal, this.pivotHeight - WALL_EMBED);
+      t.pos.copy(f.pos).addScaledVector(f.right, side * halfWidth(s)).addScaledVector(f.up, v).addScaledVector(normal, this.pivotHeight - WALL_EMBED);
       t.group.quaternion.setFromRotationMatrix(this.basis);
       t.group.position.copy(t.pos);
       t.group.add(new THREE.Mesh(this.baseGeometry, t.mat));
@@ -307,7 +314,7 @@ export class Turrets {
     while (this.scanS < playerS + SPAWN_AHEAD) {
       const s = this.scanS;
       const side = this.wallStep++ % 2 === 0 ? -1 : 1;
-      this.scanS += settings.wallTurretInterval / 2;
+      this.scanS += (settings.wallTurretInterval * (1 - difficulty.gain('wallInterval'))) / 2;
       if (obstacles.zones.at(s, 'turret')) this.placeWallRows(s, side, obstacles);
     }
   }
@@ -324,7 +331,7 @@ export class Turrets {
     while (this.scanS < playerS + SPAWN_AHEAD) {
       const s = this.scanS;
       this.scanS += settings.turretSpacing * this.rng.range(0.7, 1.3);
-      if (this.list.length >= MAX_TURRETS || this.rng.next() > settings.turretChance) continue;
+      if (this.list.length >= MAX_TURRETS || this.rng.next() > Math.min(1, settings.turretChance + difficulty.gain('turretChance'))) continue;
       const side = this.rng.next() < 0.5 ? -1 : 1;
       if (!this.place(s, side)) this.place(s, -side);
     }
@@ -376,7 +383,7 @@ export class Turrets {
       if (!t.active) t.volleys = 0;
       if (t.volleys > 0 && t.lock) {
         // During a burst the aim point drifts towards the ship at the tracking rate (0 holds it fixed).
-        t.lock.lerp(live, 1 - Math.exp(-settings.turretTracking * TRACK_RATE * dt));
+        t.lock.lerp(live, 1 - Math.exp(-Math.min(1, settings.turretTracking + difficulty.gain('turretTracking')) * TRACK_RATE * dt));
         this.target.copy(t.lock);
       } else {
         t.lock = null;
@@ -412,7 +419,7 @@ export class Turrets {
       t.timer = 0;
     }
     if (t.timer > 0) return;
-    t.timer = 1 / (settings.turretFireRate * (this.kind === 'wall' ? WALL_FIRE_RATE : 1));
+    t.timer = 1 / (settings.turretFireRate * (1 + difficulty.gain('fireRate')) * (this.kind === 'wall' ? WALL_FIRE_RATE : 1));
     t.volleys--;
     if (t.volleys === 0) t.pause = this.rng.range(BURST_PAUSE[0], BURST_PAUSE[1]);
     if (t.volleys === 0) this.pickMiss(t);
@@ -428,7 +435,7 @@ export class Turrets {
 
   /** Picks how far off the ship the next burst is aimed; accuracy 1 is dead on. */
   private pickMiss(t: Turret): void {
-    const m = (1 - settings.turretAccuracy) * MAX_MISS;
+    const m = (1 - Math.min(1, settings.turretAccuracy + difficulty.gain('turretAccuracy'))) * MAX_MISS;
     t.miss.set(this.rng.range(-m, m), this.rng.range(-m, m), this.rng.range(-m, m));
   }
 
@@ -438,6 +445,7 @@ export class Turrets {
     this.baseWreck.explode(t.pos, t.group.quaternion, this.zero.set(0, 0, 0), t.s, this.tint);
     this.qGuns.copy(t.group.quaternion).multiply(t.guns.quaternion);
     this.gunsWreck.explode(t.pos, this.qGuns, this.zero, t.s, this.tint);
+    this.onDestroyed?.(t.pos);
   }
 
   private remove(i: number): void {

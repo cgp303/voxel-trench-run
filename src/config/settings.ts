@@ -64,6 +64,8 @@ export const settings = {
   turretBoltDamage: 1,
   /** Debug: the ship takes no damage. */
   immortal: false,
+  /** Debug: background music during the game. */
+  music: true,
   /** Volleys per second while firing (both guns fire together). */
   turretFireRate: 6,
   /** Aim accuracy of a turret's burst, 0 (wild) to 1 (dead on the ship). */

@@ -12,8 +12,10 @@ const W = 512;
 const H = 100;
 
 /** Words shown for a bonus; one is picked at random each time. Add more here. */
-export const BONUS_WORDS = ['WOW', 'NINJA', 'BRO!', 'BRUH!', 'INCROIABLE', 'WORD', 'TRUE', 'THE ORIGINAL G', 'OMG', 'LETS ROCK'];
+export const BONUS_WORDS = ['WOW', 'NINJA', 'BRO!', 'BRUH!', 'INCROIABLE', 'WORD', 'TRUE', 'THE ORIGINAL G', 'OMG', 'LETS ROCK', 'TRENCH MAXXIN'];
 const MAX_FONT = 80;
+/** Largest main font when small text sits beneath it. */
+const SUB_MAX_FONT = 62;
 
 /** A bonus word floating ahead of the camera for a moment, then bursting into sparks. */
 export class Wow {
@@ -42,27 +44,35 @@ export class Wow {
   }
 
   /** Renders `word` into the texture, shrinking the font so long words fit, and samples its pixels for the burst. */
-  private draw(word: string): void {
+  private draw(word: string, sub?: string): void {
     const g = this.canvas.getContext('2d', { willReadFrequently: true })!;
     g.clearRect(0, 0, W, H);
     // Monospace glyphs are about 0.6 em wide.
-    const size = Math.min(MAX_FONT, (W - 24) / (word.length * 0.6));
+    const size = Math.min(sub ? SUB_MAX_FONT : MAX_FONT, (W - 24) / (word.length * 0.6));
+    const y = sub ? H * 0.4 : H / 2;
     g.font = `bold ${size}px monospace`;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.lineWidth = 2;
     g.strokeStyle = `#${new THREE.Color(PALETTE.yellow).getHexString()}`;
     g.fillStyle = `#${new THREE.Color(PALETTE.pink).getHexString()}`;
-    g.strokeText(word, W / 2, H / 2);
-    g.fillText(word, W / 2, H / 2);
+    g.strokeText(word, W / 2, y);
+    g.fillText(word, W / 2, y);
+    if (sub) {
+      g.font = 'bold 20px monospace';
+      g.lineWidth = 1;
+      g.strokeText(sub, W / 2, H * 0.86);
+      g.fillText(sub, W / 2, H * 0.86);
+    }
     const data = g.getImageData(0, 0, W, H).data;
     this.points.length = 0;
     for (let y = 0; y < H; y += 6) for (let x = 0; x < W; x += 6) if (data[(y * W + x) * 4 + 3] > 128) this.points.push([x / W - 0.5, 0.5 - y / H]);
     this.texture.needsUpdate = true;
   }
 
-  public trigger(): void {
-    this.draw(BONUS_WORDS[Math.floor(Math.random() * BONUS_WORDS.length)]);
+  /** Shows `word` (or a random bonus word), with optional small text beneath it. */
+  public trigger(word = BONUS_WORDS[Math.floor(Math.random() * BONUS_WORDS.length)], sub?: string): void {
+    this.draw(word, sub);
     this.t = 0;
     this.sprite.visible = true;
   }

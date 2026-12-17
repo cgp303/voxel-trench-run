@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { FORWARD_SPEED, MAX_LATERAL_SPEED, MAX_VERTICAL_SPEED } from '../config/constants.ts';
 import { settings } from '../config/settings.ts';
 import { blockedAt, destructible, type Obstacle, type ObstacleField } from '../trench/Obstacles.ts';
-import { TRENCH_WIDTH, newFrame, rimHeight, slopeWidth, terrainV, type TrenchPath } from '../trench/TrenchPath.ts';
+import { halfWidth, newFrame, rimHeight, slopeWidth, terrainV, type TrenchPath } from '../trench/TrenchPath.ts';
 import { loadVox, meshVox, extractMuzzles } from '../voxel/VoxModel.ts';
 import { EnemyBars, type BarState } from './EnemyBars.ts';
 import { EnemyShadow } from './EnemyShadow.ts';
@@ -28,8 +28,29 @@ const GAP_SPEED = 45;
 const GAP_ACCEL = 18;
 const RESPONSE = 5;
 /** How far ahead (m) it looks for terrain to climb and for obstacles to dodge. */
-const TERRAIN_LOOK = [0, 12, 24, 36];
 const OBSTACLE_LOOK = 170;
+/**
+ * Terrain is read as an envelope over a long look-ahead: a feature `l` metres ahead only needs the ship to be CLIMB * l
+ * higher than it, so a rising wall is met with a steady ramp begun early, not a late leap. The ceiling (rim) works the
+ * same way with DESCENT, and the usable width narrows at LATERAL_CLOSE.
+ */
+const V_LOOK_MAX = 300;
+const V_LOOK_STEP = 10;
+const CLIMB = 0.18;
+const DESCENT = 0.18;
+const LATERAL_LOOK_MAX = 250;
+const LATERAL_LOOK_STEP = 25;
+const LATERAL_CLOSE = 0.05;
+/** Cap on the ship's vertical acceleration (m/s^2), so velocity never snaps. */
+const V_ACCEL = 30;
+/** Slack (m) allowed when judging if the ship can still climb to the terrain ahead, and the lateral step used to retreat inboard. */
+const SAFE_SLACK = 0.5;
+const INBOARD_STEP = 1.5;
+/** Formation drops to single file if the terrain under a slot differs from the leader's by more than this (m) within FOOTPRINT_LOOK. */
+const FOOTPRINT_STEP = 8;
+const FOOTPRINT_LOOK = 200;
+/** Fastest a pair of ships can be eased apart (m/s). */
+const SEPARATE_RATE = 25;
 const FLOOR_MARGIN = 2.4;
 const CEILING_ALLOWANCE = 2.5;
 /** Fraction of the bank width the enemy will wander across. */
@@ -68,6 +89,9 @@ const COLLISION_RADIUS = 2.2;
 const HIT_RADIUS = 3.2;
 /** How long the life bar shows after a hit (s), and how high above the ship it floats (m). */
 const BAR_TIME = 1.6;
+/** How long a hit ship flashes white, and how far over 1 its colour is pushed so it saturates to white. */
+const HIT_FLASH_S = 0.09;
+const FLASH_BOOST = 5;
 const BAR_LIFT = 2.6;
 
 /**
@@ -109,7 +133,7 @@ const WING = 3.6;
 
 /** Widest lateral offset at which the whole ship is still inside the trench at distance s. */
 function sideLimit(s: number): number {
-  return TRENCH_WIDTH / 2 + slopeWidth(s) * 0.9 - WING;
+  return halfWidth(s) + slopeWidth(s) * 0.9 - WING;
 }
 
 /** Distances ahead (m) the enemy checks for the trench narrowing, so it moves inboard before a valley closes into a trench. */
@@ -118,6 +142,29 @@ const WIDTH_LOOK = [0, 25, 50, 75, 100, 125, 150];
 /** Highest terrain under the ship's width at (u, s), so a wing tip never ends up inside a bank. */
 function floorAt(u: number, s: number): number {
   return Math.max(terrainV(u - WING, s), terrainV(u, s), terrainV(u + WING, s));
+}
+
+/** Lowest height at s that still lets a ship climbing at CLIMB clear the terrain ahead at lateral offset u. */
+function floorEnvelope(u: number, s: number): number {
+  let need = -Infinity;
+  for (let l = 0; l <= V_LOOK_MAX; l += V_LOOK_STEP) need = Math.max(need, floorAt(u, s + l) - CLIMB * l);
+  return need;
+}
+
+/** Highest height at s from which a ship descending at DESCENT still gets under the rim ahead. */
+function ceilingEnvelope(s: number): number {
+  let room = Infinity;
+  for (let l = 0; l <= V_LOOK_MAX; l += V_LOOK_STEP) room = Math.min(room, rimHeight(s + l) + CEILING_ALLOWANCE + DESCENT * l);
+  return room;
+}
+
+/** Usable lateral reach at s, allowing for the trench narrowing ahead no faster than the ship can move inboard. */
+function lateralReach(s: number): number {
+  let reach = Infinity;
+  for (let l = 0; l <= LATERAL_LOOK_MAX; l += LATERAL_LOOK_STEP) {
+    reach = Math.min(reach, Math.max(0, sideLimit(s + l) - slopeWidth(s + l) * (0.9 - BANK_USE)) + LATERAL_CLOSE * l);
+  }
+  return Math.max(0, reach - 1);
 }
 
 class Enemy {
@@ -132,9 +179,12 @@ class Enemy {
   /** Seconds left that the life bar stays visible, and seconds left in which collisions can't hurt again. */
   public hitBar = 0;
   public grace = 0;
+  /** Seconds left in which the ship is drawn flash-white after a hit. */
+  public flash = 0;
   /** True once `pos` holds a real world position (so bolts can't hit an enemy sitting at the origin). */
   public placed = false;
   public readonly pos = new THREE.Vector3();
+  public readonly vel = new THREE.Vector3();
   /** Formation: the ship this one follows (null for a leader), its current and wanted slot offsets. */
   public leader: Enemy | null = null;
   public slotU = 0;
@@ -227,7 +277,7 @@ class Enemy {
 
     const s = playerS + this.gap;
     const lead = this.leader;
-    const reachU = Math.min(...WIDTH_LOOK.map((l) => Math.max(0, sideLimit(s + l) - slopeWidth(s + l) * (0.9 - BANK_USE))));
+    const reachU = lateralReach(s);
     const wander = 0.6 * Math.sin(this.t * 0.45 + this.p[0]) + 0.4 * Math.sin(this.t * 0.83 + this.p[1]);
     const lift = this.intro ? 12 * THREE.MathUtils.smoothstep(this.gap, MAX_GAP, INTRO_GAP) : 0;
     const hover = 3.5 + 2.5 * Math.sin(this.t * 0.6 + this.p[2]) + lift;
@@ -235,14 +285,16 @@ class Enemy {
     let targetU: number;
     let targetV: number;
     if (lead) {
-      targetU = lead.u + this.slotU;
-      targetV = Math.max(lead.v, this.floorAhead(targetU, s) + 3.5);
+      targetU = this.climbableU(lead.u + this.slotU, s);
+      const lo = this.floorAhead(targetU, s) + 3.5;
+      targetV = Math.max(Math.min(lead.v, ceilingEnvelope(s)), lo);
     } else {
       // Keep room either side for any followers.
       const lo = -reachU + this.spreadL;
       const hi = reachU - this.spreadR;
-      targetU = lo <= hi ? clamp(wander * reachU, lo, hi) : (lo + hi) / 2;
-      targetV = this.floorAhead(targetU, s) + hover;
+      targetU = this.climbableU(lo <= hi ? clamp(wander * reachU, lo, hi) : (lo + hi) / 2, s);
+      const floor = this.floorAhead(targetU, s);
+      targetV = Math.max(Math.min(floor + hover, ceilingEnvelope(s)), floor + FLOOR_MARGIN);
     }
     this.planBlast(obstacles, s);
     if (this.blastWall) {
@@ -260,7 +312,9 @@ class Enemy {
 
     const k = 1 - Math.exp(-RESPONSE * dt);
     this.velU += (clamp((targetU - this.u) * 1.2, -MAX_LATERAL_SPEED, MAX_LATERAL_SPEED) - this.velU) * k;
-    this.velV += (clamp((targetV - this.v) * 1.5, -MAX_VERTICAL_SPEED * 0.8, MAX_VERTICAL_SPEED * 0.8) - this.velV) * k;
+    const maxDv = V_ACCEL * dt;
+    const wantV = this.velV + (clamp((targetV - this.v) * 1.5, -MAX_VERTICAL_SPEED * 0.8, MAX_VERTICAL_SPEED * 0.8) - this.velV) * k;
+    this.velV += clamp(wantV - this.velV, -maxDv, maxDv);
 
     const maxU = sideLimit(s);
     this.u = clamp(this.u + this.velU * dt, -maxU, maxU);
@@ -300,11 +354,26 @@ class Enemy {
     this.gap = this.intro ? this.gap + this.gapVel * dt : clamp(this.gap + this.gapVel * dt, MIN_GAP + this.backDepth, MAX_GAP);
   }
 
-  /** Terrain height under the enemy and a little way ahead, so it climbs before a bank rises rather than being pushed up. */
+  /**
+   * Moves a lateral target (and, if need be, the ship itself) inboard until the terrain ahead is something the ship can
+   * still climb to from its current height: a closing valley leaves a wall that no climb rate could beat once it's close.
+   */
+  private climbableU(u: number, s: number): number {
+    const inboard = (x: number): number => {
+      for (let i = 0; i < 16 && Math.abs(x) > 0 && floorEnvelope(x, s) > this.v + SAFE_SLACK; i++) {
+        x = Math.abs(x) <= INBOARD_STEP ? 0 : x - Math.sign(x) * INBOARD_STEP;
+      }
+      return x;
+    };
+    const target = inboard(u);
+    const here = inboard(this.u);
+    if (here === this.u) return target;
+    return this.u > 0 ? Math.min(target, here) : Math.max(target, here);
+  }
+
+  /** Height the ship must hold at s to clear the terrain ahead by climbing steadily, both where it is and where it is heading. */
   private floorAhead(u: number, s: number): number {
-    let top = -Infinity;
-    for (const l of TERRAIN_LOOK) top = Math.max(top, floorAt(u, s + l));
-    return top;
+      return Math.max(floorEnvelope(u, s), floorEnvelope(this.u, s));
   }
 
   /** Steers the target to a free spot if an obstacle ahead would block it (or the enemy's current position). */
@@ -349,6 +418,7 @@ export class Enemies {
   private readonly one = new THREE.Vector3(1, 1, 1);
   private readonly m = new THREE.Matrix4();
   private readonly tint = new THREE.Color();
+  private readonly flashTint = new THREE.Color();
   /** Gun positions in the model's game-space frame (from magenta marker voxels). */
   private readonly muzzles: THREE.Vector3[];
   /** Bolts fired during the latest update; the owner passes them on to EnemyLasers. */
@@ -422,6 +492,13 @@ export class Enemies {
 
     let need = Math.min(...WIDTH_LOOK.map((l) => sideLimit(s + l))) * 2 < Math.max(0, ...slots.map((k) => k.du)) - Math.min(0, ...slots.map((k) => k.du)) + 2;
     if (!need) {
+      // Terrain that differs across the formation's footprint (a bank rising on one side) breaks it up until it's past.
+      for (let l = 0; l <= FOOTPRINT_LOOK && !need; l += 20) {
+        const base = terrainV(lead.u, s + l);
+        need = slots.some((k) => Math.abs(terrainV(lead.u + k.du, s + l) - base) > FOOTPRINT_STEP);
+      }
+    }
+    if (!need) {
       for (const o of obstacles.range(s - FILE_LOOK_BEHIND, s + OBSTACLE_LOOK)) {
         if (o.grid.count === 0 || o.s1 < s - FILE_LOOK_BEHIND) continue;
         // A wall is blasted open at the leader's position only, so everyone goes through that hole in line.
@@ -456,7 +533,7 @@ export class Enemies {
   }
 
   /** Pilots never collide: any two ships closer than MIN_SEP are eased apart. */
-  private separate(): void {
+  private separate(dt: number): void {
     for (let i = 0; i < this.list.length; i++) {
       for (let j = i + 1; j < this.list.length; j++) {
         const a = this.list[i];
@@ -473,7 +550,7 @@ export class Enemies {
           du /= d;
           dv /= d;
         }
-        const push = (MIN_SEP - d) / 2;
+        const push = Math.min((MIN_SEP - d) / 2, SEPARATE_RATE * dt);
         a.gap += dg * push;
         b.gap -= dg * push;
         a.u += du * push;
@@ -484,8 +561,16 @@ export class Enemies {
     }
   }
 
+  /** Called with the ship's position and velocity when one is destroyed. */
+  public onDestroyed: ((pos: THREE.Vector3, vel: THREE.Vector3) => void) | null = null;
+
   /** Whether the most recent successful `hit` destroyed its target. */
   public lastHitKilled = false;
+
+  /** Live ships as sound emitters (their position and velocity objects are updated in place). */
+  public get emitters(): ReadonlyArray<{ pos: THREE.Vector3; vel: THREE.Vector3 }> {
+    return this.list.filter((e) => e.placed && e.health > 0);
+  }
 
   /** A player bolt at `at`: damages the first enemy it touches and returns true if one was hit. */
   public hit(at: THREE.Vector3, damage = BOLT_DAMAGE): boolean {
@@ -494,6 +579,7 @@ export class Enemies {
       e.health -= damage;
       this.lastHitKilled = e.health <= 0;
       e.hitBar = BAR_TIME;
+      e.flash = HIT_FLASH_S;
       return true;
     }
     return false;
@@ -507,19 +593,28 @@ export class Enemies {
     this.barStates.length = 0;
     for (const f of this.formations) this.arrange(f, dt, playerS, obstacles);
     for (const e of this.list) e.update(dt, playerS, obstacles);
-    this.separate();
+    this.separate(dt);
     this.list.forEach((e, i) => {
       e.hitBar = Math.max(0, e.hitBar - dt);
+      e.flash = Math.max(0, e.flash - dt);
       e.grace = Math.max(0, e.grace - dt);
       const f = this.path.sample(playerS + e.gap, this.frame);
       this.pos.copy(f.pos).addScaledVector(f.right, e.u).addScaledVector(f.up, e.v);
       e.pos.copy(this.pos);
+      e.vel.copy(f.forward).multiplyScalar(e.forwardSpeed).addScaledVector(f.right, e.velU).addScaledVector(f.up, e.velV);
       e.placed = true;
 
-      if (e.grace === 0 && !e.intro) {
+      if (!e.intro) {
         const s = playerS + e.gap;
         for (const o of obstacles.range(s - 1, s + 1)) {
           if (o.grid.count === 0 || s < o.s0 - 1 || s > o.s1 + 1 || !blockedAt(o, e.u, e.v, COLLISION_RADIUS)) continue;
+          // Missing the tunnel mouth is fatal whatever the ship's health or grace; once inside, a clip is ordinary damage.
+          if (o.tunnelPart === 'start') {
+            e.health = 0;
+            e.hitBar = BAR_TIME;
+            break;
+          }
+          if (e.grace > 0) continue;
           e.health -= COLLISION_DAMAGE;
           e.grace = COLLISION_GRACE;
           e.hitBar = BAR_TIME;
@@ -549,7 +644,7 @@ export class Enemies {
       if (e.tickFire(dt, inRange, shooters < this.maxShooters)) {
         for (const local of this.muzzles) {
           this.muzzle.copy(local).applyQuaternion(this.qBasis).add(this.pos);
-          this.shots.push({ position: this.muzzle.clone(), direction: this.back.clone(), s: playerS + e.gap });
+          this.shots.push({ position: this.muzzle.clone(), direction: this.back.clone(), s: playerS + e.gap, velocity: f.forward.clone().multiplyScalar(e.forwardSpeed) });
         }
       }
       if (!wasBursting && e.bursting) shooters++;
@@ -568,7 +663,14 @@ export class Enemies {
         }
       }
       const dark = settings.silhouettes ? THREE.MathUtils.smoothstep(e.gap, SILHOUETTE_NEAR, SILHOUETTE_FAR) : 0;
-      this.mesh.setColorAt(i, this.tint.set(0xffffff).lerp(SILHOUETTE_COLOR, dark));
+      this.tint.set(0xffffff).lerp(SILHOUETTE_COLOR, dark);
+      const dying = e.health <= 0;
+      if (e.flash > 0 && !dying) {
+        this.flashTint.setScalar(FLASH_BOOST);
+        this.mesh.setColorAt(i, this.flashTint);
+      } else {
+        this.mesh.setColorAt(i, this.tint);
+      }
 
       if (!this.shadows[i]) {
         this.shadows[i] = new EnemyShadow(this.path);
@@ -589,6 +691,7 @@ export class Enemies {
       if (e.health <= 0) {
         this.velocity.copy(f.forward).multiplyScalar(e.forwardSpeed).addScaledVector(f.right, e.velU).addScaledVector(f.up, e.velV);
         this.wreckage.explode(this.pos, this.qBasis, this.velocity, s, this.tint);
+        this.onDestroyed?.(this.pos, this.velocity);
         dead.push(i);
       }
     });

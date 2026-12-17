@@ -31,6 +31,8 @@ export interface EnemyShot {
   s: number;
   /** Absolute speed (m/s); defaults to ENEMY_BOLT_SPEED. */
   speed?: number;
+  /** The shooter's own velocity, for the sound's Doppler shift. */
+  velocity?: THREE.Vector3;
   life?: number;
   /** Wall-breaking shots blast holes in destructible obstacles; ordinary ones just stop against them. */
   breaker?: boolean;
@@ -93,6 +95,11 @@ export class EnemyLasers {
       glow.count = 0;
       this.mesh.add(glow);
     }
+  }
+
+  /** Bolts in flight, for read-only use (near-miss detection). */
+  public get active(): readonly { pos: THREE.Vector3; dir: THREE.Vector3; speed: number }[] {
+    return this.bolts;
   }
 
   public fire(shot: EnemyShot): void {

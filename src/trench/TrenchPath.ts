@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FORWARD_SPEED, INTRO_S, INTRO_VALLEY_FADE_M } from '../config/constants.ts';
 import { Rng } from '../util/Rng.ts';
 
 /** Trench dimensions in metres (voxel size is 0.5 m). */
@@ -53,13 +54,55 @@ export function floorDrop(s: number): number {
 }
 
 const HALF_WIDTH = TRENCH_WIDTH / 2;
+
+/** Pinch zones: the trench closes from its regular width to PINCH_WIDTH and opens out again. One per cell, placed within it. */
+export const PINCH_WIDTH = 14;
+const PINCH_CELL = 1600;
+const PINCH_EASE = 120;
+const PINCH_HOLD = 60;
+const PINCH_FIRST = 600;
+
+const hash01 = (n: number): number => {
+  const v = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return v - Math.floor(v);
+};
+
+/** 0 = regular width, 1 = fully pinched. Absent in valleys, whose banks slope away. */
+export function pinchAmount(s: number): number {
+  if (s < PINCH_FIRST - PINCH_EASE) return 0;
+  const half = PINCH_EASE + PINCH_HOLD / 2;
+  let best = 0;
+  const cell = Math.floor(s / PINCH_CELL);
+  for (let c = cell - 1; c <= cell + 1; c++) {
+    const centre = c * PINCH_CELL + half + hash01(c) * (PINCH_CELL - 2 * half);
+    if (centre < PINCH_FIRST) continue;
+    const d = Math.abs(s - centre) - PINCH_HOLD / 2;
+    best = Math.max(best, 1 - smooth(Math.min(1, Math.max(0, d / PINCH_EASE))));
+  }
+  return best * (1 - valleyBlend(s));
+}
+
+/** Half the width of the trench floor at distance `s`. */
+export function halfWidth(s: number): number {
+  return HALF_WIDTH + (PINCH_WIDTH / 2 - HALF_WIDTH) * pinchAmount(s);
+}
+
+/** True if the trench is narrower than usual anywhere in [from, to] (widened by `margin` each side). */
+export function pinchedBetween(from: number, to: number, margin = 0): boolean {
+  for (let x = from - margin; x <= to + margin; x += 5) if (pinchAmount(x) > 0.001) return true;
+  return false;
+}
 export const MAX_SLOPE_WIDTH = 70;
 const SLOPE_POWER = 1.7;
 
 /** 0 = sheer-walled trench, 1 = valley with sloping sides. Slowly varying; valleys are short breaks between long sheer trenches. */
 export function valleyBlend(s: number): number {
   const wave = 0.5 + 0.5 * (0.7 * Math.sin(s * 0.0021 - 1.2) + 0.3 * Math.sin(s * 0.0057));
-  return smooth(Math.min(1, Math.max(0, (wave - 0.74) / 0.14)));
+  const natural = smooth(Math.min(1, Math.max(0, (wave - 0.74) / 0.14)));
+  // The opening is a sloping valley that closes into the sheer trench where the intro ends.
+  const introEnd = INTRO_S * FORWARD_SPEED;
+  const intro = 1 - smooth(Math.min(1, Math.max(0, (s - (introEnd - INTRO_VALLEY_FADE_M)) / INTRO_VALLEY_FADE_M)));
+  return Math.max(natural, intro);
 }
 
 export interface TerrainShape {
@@ -141,7 +184,7 @@ export function bankHeight(t: number, s: number, side: number): number {
 
 /** Terrain height relative to the path (v axis) at lateral offset `u`; the floor sits at `-floorDrop`. */
 export function terrainV(u: number, s: number): number {
-  const a = Math.abs(u) - HALF_WIDTH;
+  const a = Math.abs(u) - halfWidth(s);
   const sw = slopeWidth(s);
   const drop = floorDrop(s);
   if (a <= 0) return -drop;

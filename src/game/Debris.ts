@@ -152,6 +152,8 @@ export class Debris {
       const chunks = new THREE.InstancedMesh(makeSlab(), chunkMaterial, CHUNKS_PER_VARIANT);
       chunks.frustumCulled = false;
       for (let i = 0; i < CHUNKS_PER_VARIANT; i++) chunks.setMatrixAt(i, this.m);
+      // The shader reads instanceColor, so the attribute must exist before the first draw.
+      chunks.setColorAt(0, this.wallColour(0));
       this.chunks.push(chunks);
       this.mesh.add(chunks);
     }
