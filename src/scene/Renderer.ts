@@ -8,6 +8,11 @@ import { PALETTE } from '../config/palette.ts';
 import { settings } from '../config/settings.ts';
 import { BLOOM_LAYER } from './Bloom.ts';
 
+/** Choices offered in the debug panel: bloom resolution as a fraction of the main one, and the cap on the device pixel ratio. */
+export const BLOOM_SCALES = [1, 0.5, 0.25];
+export const PIXEL_RATIOS = [2, 1.5, 1, 0.75, 0.5];
+
+
 const MIX_VERTEX = /* glsl */ `
   varying vec2 vUv;
   void main() {
@@ -44,7 +49,6 @@ export class Renderer {
   private readonly hidden: THREE.Object3D[] = [];
 
   constructor() {
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setClearColor(PALETTE.horizon);
     this.bloomLayer.set(BLOOM_LAYER);
 
@@ -111,15 +115,21 @@ export class Renderer {
     this.finalComposer.render();
   }
 
+  /** Re-applies the pixel ratio and bloom scale settings. */
+  public applyResolution(): void {
+    this.resize();
+  }
+
   private readonly resize = (): void => {
     const w = window.innerWidth;
     const h = Math.max(1, window.innerHeight - this.topInset);
     this.renderer.domElement.style.position = 'absolute';
     this.renderer.domElement.style.top = `${this.topInset}px`;
-    const ratio = Math.min(window.devicePixelRatio, 2);
+    const ratio = Math.min(window.devicePixelRatio, settings.pixelRatio);
+    this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(w, h);
     for (const composer of [this.bloomComposer, this.finalComposer]) {
-      composer.setPixelRatio(ratio);
+      composer.setPixelRatio(composer === this.bloomComposer ? ratio * settings.bloomScale : ratio);
       composer.setSize(w, h);
     }
     this.camera.aspect = w / h;

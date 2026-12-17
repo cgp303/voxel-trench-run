@@ -1,6 +1,5 @@
 import { AudioDirector } from './AudioDirector.ts';
 import { AudioManager } from './AudioManager.ts';
-import { settings } from '../config/settings.ts';
 
 /** The game's one audio manager and director. */
 export const audio = new AudioManager();
@@ -45,20 +44,15 @@ export function setMusic(on: boolean, fadeMs = 3000): void {
   applyMusic(fadeMs);
 }
 
-export function syncMusic(): void {
-  fadeInMs = 1500;
-  applyMusic(1500);
-}
-
 function applyMusic(fadeMs: number): void {
-  if (wanted && settings.music) return updateMusic();
+  if (wanted) return updateMusic();
   started = false;
   audio.fade('music', fadeMs);
 }
 
 /** Call every frame: starts wanted music as soon as the browser allows audio and the file has loaded. */
 export function updateMusic(): void {
-  if (started || !wanted || !settings.music || !audio.running || !audio.ready('music')) return;
+  if (started || !wanted || !audio.running || !audio.ready('music')) return;
   started = true;
   audio.fadeIn('music', fadeInMs);
 }

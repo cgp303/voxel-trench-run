@@ -2,6 +2,7 @@
 // instance pool and a master limiter are added.
 import { Howl, Howler } from 'howler';
 import { AUDIO_PATHS, LIMITER, SOUND_TYPES } from '../config/audio.ts';
+import type { TrackLoad } from '../ui/Preloader.ts';
 
 /** Position in the world, in metres. */
 export interface Vec3 {
@@ -16,6 +17,8 @@ export interface SpatialAttrs {
   rolloffFactor: number;
 }
 
+const FLAT_FADE_IN_MS = 8;
+
 export class AudioManager {
   private readonly sounds = new Map<string, Howl>();
   private readonly baseVolume = new Map<string, number>();
@@ -25,11 +28,11 @@ export class AudioManager {
    * Creates every sound and waits for those marked `preload`. Sounds not marked `preload` are created unloaded; call
    * loadBackground() to fetch them. A sound that fails to load is logged and counted as done, so this never stalls.
    */
-  public async preload(): Promise<void> {
+  public async preload(track: TrackLoad = (load) => load): Promise<void> {
     const loads: Promise<void>[] = [];
     for (const [id, asset] of Object.entries(AUDIO_PATHS)) {
       this.baseVolume.set(id, asset.volume);
-      let settle: () => void = () => {};
+      let settle: () => void = () => { };
       const loaded = new Promise<void>((resolve) => (settle = resolve));
       const sound = new Howl({
         src: [asset.src],
@@ -45,7 +48,7 @@ export class AudioManager {
         },
       });
       this.sounds.set(id, sound);
-      if (asset.preload) loads.push(loaded);
+      if (asset.preload) loads.push(track(loaded));
     }
     this.installLimiter();
     await Promise.all(loads);
@@ -166,15 +169,22 @@ export class AudioManager {
   }
 
   /** Starts a new instance of `id` at `pos`; returns its instance id, or null if it cannot play. `onEnd` runs when it finishes or is stopped. */
-  public playAt(id: string, pos: Vec3, attrs: SpatialAttrs, volume: number, rate: number, onEnd: () => void): number | null {
+  public playAt(id: string, pos: Vec3, attrs: SpatialAttrs, volume: number, rate: number, onEnd: () => void, flat = false): number | null {
     const sound = this.sounds.get(id);
     if (!sound) return null;
     const inst = sound.play();
     if (!inst) return null;
-    sound.pannerAttr({ ...attrs, panningModel: 'equalpower', distanceModel: 'inverse' }, inst);
-    sound.pos(pos.x, pos.y, pos.z, inst);
-    sound.volume(volume, inst);
-    sound.rate(rate, inst);
+    if (flat) {
+      // No panner, and a short ramp up from silence so a start on a non-zero sample does not click.
+      sound.volume(0, inst);
+      sound.fade(0, volume, FLAT_FADE_IN_MS, inst);
+      if (rate !== 1) sound.rate(rate, inst);
+    } else {
+      sound.pannerAttr({ ...attrs, panningModel: 'equalpower', distanceModel: 'inverse' }, inst);
+      sound.pos(pos.x, pos.y, pos.z, inst);
+      sound.volume(volume, inst);
+      sound.rate(rate, inst);
+    }
     // A loop emits 'end' on every repeat, so only 'stop' means it is over.
     if (!sound.loop()) sound.once('end', onEnd, inst);
     sound.once('stop', onEnd, inst);

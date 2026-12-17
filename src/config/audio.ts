@@ -11,10 +11,10 @@ export interface IAudioManifestEntry {
  * shipFires: { src: 'assets/audio/ship-fires.ogg', volume: 1, loop: false, preload: true },
  */
 export const AUDIO_PATHS: Record<string, IAudioManifestEntry> = {
-  music: { src: 'assets/audio/synth-wave-1.ogg', volume: 0.2, loop: true, preload: false },
-  atmosTrench: { src: 'assets/audio/main-trench-atmos.ogg', volume: 0.15, loop: true, preload: false },
-  atmosOpen: { src: 'assets/audio/open-space-atmos.ogg', volume: 0.15, loop: true, preload: false },
-  atmosTunnel: { src: 'assets/audio/tunnel-atmos.ogg', volume: 0.3, loop: true, preload: false },
+  music: { src: 'assets/audio/synth-wave-1.ogg', volume: 0.2, loop: true, preload: true },
+  atmosTrench: { src: 'assets/audio/main-trench-atmos.ogg', volume: 0.15, loop: true, preload: true },
+  atmosOpen: { src: 'assets/audio/open-space-atmos.ogg', volume: 0.15, loop: true, preload: true },
+  atmosTunnel: { src: 'assets/audio/tunnel-atmos.ogg', volume: 0.3, loop: true, preload: true },
   enemyLaser1: { src: 'assets/audio/enemy-lazer-1.ogg', volume: 1, loop: false, preload: true },
   enemyLaser2: { src: 'assets/audio/enemy-lazer-2.ogg', volume: 1, loop: false, preload: true },
   enemyLaser3: { src: 'assets/audio/enemy-lazer-3.ogg', volume: 1, loop: false, preload: true },
@@ -30,8 +30,8 @@ export const AUDIO_PATHS: Record<string, IAudioManifestEntry> = {
   obstacleExplosion: { src: 'assets/audio/explosion-2-obsticles.ogg', volume: 1, loop: false, preload: true },
   obstacleWhump: { src: 'assets/audio/obsticle-whump.ogg', volume: 1, loop: false, preload: true },
   wallLaser1: { src: 'assets/audio/wall-turret-lazer-1.ogg', volume: 1, loop: false, preload: true },
-  wallLaser2: { src: 'assets/audio/wall-turret-lazer-2.wav', volume: 1, loop: false, preload: true },
-  wallLaser3: { src: 'assets/audio/wall-turret-lazer-3.wav', volume: 1, loop: false, preload: true },
+  wallLaser2: { src: 'assets/audio/wall-turret-lazer-2.ogg', volume: 1, loop: false, preload: true },
+  wallLaser3: { src: 'assets/audio/wall-turret-lazer-3.ogg', volume: 1, loop: false, preload: true },
 };
 
 /** A voice category: at most `maxVoices` of its sounds play at once. A category with `global: false` sits outside GLOBAL_MAX_VOICES. */
@@ -70,6 +70,8 @@ export interface ISoundType {
   doppler: boolean;
   /** The player's own sound: it stays at the listener (centred, no distance falloff) instead of at the requested position. */
   attached?: boolean;
+  /** Played without a panner and never updated after it starts; for sounds that belong to the listener (no pan to flip, no per-frame changes). */
+  flat?: boolean;
   /** Crowding: each sound of this type started in the last CROWD_WINDOW_S makes a new one quieter, by 1 / sqrt(1 + n * crowd). */
   crowd: number;
   /** Random pitch (rate) and volume variation, as +/- fractions. */
@@ -86,7 +88,7 @@ export const SOUND_TYPES: Record<string, ISoundType> = {
     variants: ['enemyLaser1', 'enemyLaser2', 'enemyLaser3'],
     category: 'fire',
     priority: 5,
-    volume: 0.3,
+    volume: 0.5,
     refDistance: 15,
     maxDistance: 400,
     rolloff: 1.2,
@@ -137,6 +139,7 @@ export const SOUND_TYPES: Record<string, ISoundType> = {
     rolloff: 1,
     doppler: false,
     attached: true,
+    flat: true,
     crowd: 0.2,
     pitchVar: 0.02,
     volVar: 0.05,

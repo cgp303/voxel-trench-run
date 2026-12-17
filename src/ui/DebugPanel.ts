@@ -32,7 +32,7 @@ export class DebugPanel {
       header.textContent = `${open ? '▼' : '▶'} Debug`;
       this.root.style.paddingBottom = open ? '8px' : '4px';
     };
-    let open = true;
+    let open = false;
     setOpen(open);
     header.addEventListener('click', () => {
       open = !open;

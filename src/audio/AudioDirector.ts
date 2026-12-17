@@ -50,6 +50,7 @@ interface Voice {
   volume: number;
   score: number;
   ended: boolean;
+  flat: boolean;
   follow?: Emitter;
 }
 
@@ -205,6 +206,7 @@ export class AudioDirector {
     this.pending.length = 0;
 
     for (const v of this.voices) {
+      if (v.flat) continue;
       v.pos.x += v.vel.x * dt;
       v.pos.y += v.vel.y * dt;
       v.pos.z += v.vel.z * dt;
@@ -322,6 +324,7 @@ export class AudioDirector {
       volume,
       score: req.score,
       ended: false,
+      flat: def.flat ?? false,
       follow: req.follow,
     };
     const inst = this.audio.playAt(
@@ -333,6 +336,7 @@ export class AudioDirector {
       () => {
         voice.ended = true;
       },
+      voice.flat,
     );
     if (inst === null) return null;
     voice.inst = inst;
