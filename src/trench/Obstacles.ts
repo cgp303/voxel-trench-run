@@ -1,6 +1,6 @@
-import { FORWARD_SPEED, MAX_LATERAL_SPEED, MAX_VERTICAL_SPEED } from '../config/constants.ts';
+import { FORWARD_SPEED, INTRO_CLEAR_M, MAX_LATERAL_SPEED, MAX_VERTICAL_SPEED } from '../config/constants.ts';
 import { Rng } from '../util/Rng.ts';
-import { TRENCH_WIDTH, floorDrop, rimHeight, slopeWidth } from './TrenchPath.ts';
+import { TRENCH_WIDTH, floorDrop, pinchedBetween, rimHeight, slopeWidth } from './TrenchPath.ts';
 import { ZONE_MARGIN, type ZoneMap } from './Zones.ts';
 
 export type ObstacleKind = 'bar' | 'partial' | 'gate' | 'solid' | 'tunnel';
@@ -167,7 +167,8 @@ export class ObstacleField {
     const kindRoll = this.rng.next();
     const blockRoll = this.rng.next();
     const tunnelRoll = this.rng.next();
-    if (s < this.nextFree) return;
+    if (s < this.nextFree || s < INTRO_CLEAR_M) return;
+    if (pinchedBetween(s - 6, s + 6, ZONE_MARGIN)) return;
     if (this.params.zones.overlaps(s - 6, s + 6, ZONE_MARGIN)) return;
     if (this.params.tunnels && tunnelRoll < this.params.tunnelChance && this.buildTunnel(s)) return;
     if (roll > this.params.density) return;
@@ -206,6 +207,7 @@ export class ObstacleField {
   private buildTunnel(s0: number): boolean {
     const length = this.params.tunnelLength;
     if (this.params.zones.overlaps(s0 - 6, s0 + length + TUNNEL_SECTION + TUNNEL_EXIT_CLEAR, ZONE_MARGIN)) return false;
+    if (pinchedBetween(s0 - 6, s0 + length + TUNNEL_SECTION + TUNNEL_EXIT_CLEAR, ZONE_MARGIN)) return false;
     const gw = Math.round(this.params.tunnelGapWidth);
     const gh = Math.round(this.params.tunnelGapHeight);
     let floorMax = -Infinity;
@@ -270,7 +272,7 @@ export class ObstacleField {
     const count = 1 + Math.floor(this.rng.next() * BEAM_RUN_MAX);
     let s = s0;
     for (let k = 0; k < count; k++, s += BEAM_RUN_SPACING) {
-      if (!this.fitsBeam(s) || this.params.zones.overlaps(s - 6, s + 6, ZONE_MARGIN)) break;
+      if (!this.fitsBeam(s) || this.params.zones.overlaps(s - 6, s + 6, ZONE_MARGIN) || pinchedBetween(s - 6, s + 6, ZONE_MARGIN)) break;
       const ds = s - this.lastS;
       const ru = REACH * MAX_LATERAL_SPEED * ds / FORWARD_SPEED;
       const rv = REACH * MAX_VERTICAL_SPEED * ds / FORWARD_SPEED;
@@ -425,6 +427,42 @@ export function blockedAt(o: Obstacle, u: number, v: number, radius: number): bo
   const j1 = Math.min(g.nv - 1, Math.floor(v + radius - g.v0));
   for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (g.cols[j * g.nu + i] > 0) return true;
   return false;
+}
+
+/** Vertical distance (m) from height `v` to the nearest live cell of the obstacle, whatever the sideways position; Infinity if it is empty. */
+export function verticalGap(o: Obstacle, v: number): number {
+  const g = o.grid;
+  let best = Infinity;
+  for (let j = 0; j < g.nv; j++) {
+    let solid = false;
+    for (let i = 0; i < g.nu && !solid; i++) solid = g.cols[j * g.nu + i] > 0;
+    if (!solid) continue;
+    const cv = g.v0 + j;
+    best = Math.min(best, Math.max(cv - v, 0, v - (cv + 1)));
+  }
+  return best;
+}
+
+/** Gap (m) between a ship of `radius` at (u, v) and the nearest live cell within `reach` of it; `reach` if there is none. */
+export function clearance(o: Obstacle, u: number, v: number, radius: number, reach: number): number {
+  const g = o.grid;
+  const r = radius + reach;
+  const i0 = Math.max(0, Math.floor(u - r - g.u0));
+  const i1 = Math.min(g.nu - 1, Math.floor(u + r - g.u0));
+  const j0 = Math.max(0, Math.floor(v - r - g.v0));
+  const j1 = Math.min(g.nv - 1, Math.floor(v + r - g.v0));
+  let best = reach;
+  for (let j = j0; j <= j1; j++) {
+    for (let i = i0; i <= i1; i++) {
+      if (g.cols[j * g.nu + i] <= 0) continue;
+      const cu = g.u0 + i;
+      const cv = g.v0 + j;
+      const du = Math.max(cu - u, 0, u - (cu + 1));
+      const dv = Math.max(cv - v, 0, v - (cv + 1));
+      best = Math.min(best, Math.hypot(du, dv) - radius);
+    }
+  }
+  return Math.max(0, best);
 }
 
 /** Fraction (0..1) of the ship's square footprint at (u, v) that lies inside the tunnel opening of `o`. */

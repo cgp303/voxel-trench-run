@@ -13,14 +13,21 @@ import { FpsCounter } from '../ui/FpsCounter.ts';
 import { DebugPanel } from '../ui/DebugPanel.ts';
 import { saveSettings, settings } from '../config/settings.ts';
 import { hueShift } from '../trench/Hue.ts';
+import { difficulty } from '../game/Difficulty.ts';
+import { HUE_ROTATE_DEG_PER_S } from '../config/constants.ts';
 import { fadeSmooth } from '../trench/TrenchMaterial.ts';
 import { TERRAIN_PRESETS, setTerrainPreset } from '../trench/TrenchPath.ts';
 import { bumpObstacles } from '../trench/Obstacles.ts';
+import { bus } from '../core/EventBus.ts';
+import { AudioEventTrigger } from '../audio/AudioEventTrigger.ts';
+import { audio, director, setMusic, syncMusic, updateAtmos, updateMusic } from '../audio/audio.ts';
 
 export class App {
   private readonly renderer = new Renderer();
   private readonly backdrop = new Backdrop(this.renderer);
   private readonly fps = new FpsCounter();
+  private readonly audioEvents = new AudioEventTrigger(bus, director);
+  private showAudio: (text: string) => void = () => {};
   /** Scene flow: loading (once) -> highScore -> gameTitle -> highScore ... Enter starts Game; Escape ends it. */
   private readonly scenes = new SceneManager({
     loading: new TimedScene({ durationMs: SCENE_DURATION_MS, next: 'highScore' }),
@@ -32,8 +39,14 @@ export class App {
     entry: new EntryScene(),
   } satisfies Record<SceneId, Scene>);
   private lastMs = 0;
+  private showDifficulty: (text: string) => void = () => {};
 
   public start(): void {
+    void audio.preload().then(() => {
+      audio.loadBackground();
+      setMusic(true);
+    });
+    this.audioEvents.attach();
     const panel = new DebugPanel();
     setTerrainPreset(settings.terrainPreset);
     panel.addSlider('Hue', 0, 360, 0, (deg) => {
@@ -48,6 +61,24 @@ export class App {
       settings.immortal = checked;
       saveSettings();
     });
+    panel.addCheckbox('Music', settings.music, (checked) => {
+      settings.music = checked;
+      saveSettings();
+      syncMusic();
+    });
+    this.showDifficulty = panel.addReadout('Difficulty');
+    panel.addCheckbox('Audio pitch shift (Doppler)', director.pitchShift, (checked) => {
+      director.pitchShift = checked;
+    });
+    this.showAudio = panel.addReadout('Audio');
+    let manual = 1;
+    panel.addCheckbox('Fix difficulty', false, (checked) => {
+      difficulty.fixed = checked ? manual : null;
+    });
+    panel.addSlider('Fixed level (0-2)', 0, 2, manual, (v) => {
+      manual = v;
+      if (difficulty.fixed !== null) difficulty.fixed = v;
+    }, 0.05);
     panel.addCheckbox('Invert up/down', settings.invertY, (checked) => {
       settings.invertY = checked;
       saveSettings();
@@ -210,8 +241,14 @@ export class App {
     requestAnimationFrame(this.frame);
     const dt = this.lastMs === 0 ? 0 : Math.min((nowMs - this.lastMs) / 1000, 0.1);
     this.lastMs = nowMs;
+    hueShift.value = (hueShift.value + HUE_ROTATE_DEG_PER_S * dt * Math.PI / 180) % (2 * Math.PI);
     this.scenes.update(dt);
+    director.update(dt);
+    updateMusic();
+    updateAtmos(dt);
+    this.showAudio(director.report());
     this.backdrop.update(dt);
+    this.showDifficulty(`${difficulty.level.toFixed(2)}${difficulty.fixed !== null ? ' (fixed)' : ''}`);
     this.renderer.render();
     this.fps.tick(nowMs);
   };

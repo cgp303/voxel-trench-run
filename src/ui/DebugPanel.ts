@@ -79,6 +79,17 @@ export class DebugPanel {
     this.body.appendChild(row);
   }
 
+  /** Adds a labelled line of text and returns a function that updates it. */
+  public addReadout(label: string): (text: string) => void {
+    const row = document.createElement('div');
+    const value = document.createElement('span');
+    row.append(`${label} `, value);
+    this.body.appendChild(row);
+    return (text) => {
+      if (value.textContent !== text) value.textContent = text;
+    };
+  }
+
   /** Adds a labelled slider; the value readout is updated as it moves. */
   public addSlider(label: string, min: number, max: number, value: number, onChange: (value: number) => void, step = 1): void {
     const row = document.createElement('label');

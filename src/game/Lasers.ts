@@ -63,6 +63,10 @@ export class Lasers {
   private cooldown = 0;
   /** Anything bolts can hit besides terrain and obstacles (the enemies). */
   public target: { hit(at: THREE.Vector3): boolean } | null = null;
+  /** Called once per volley the ship fires. */
+  public onFire: (() => void) | null = null;
+  /** Called with the world position of the first cell blown out of an obstacle. */
+  public onObstacleBlast: ((pos: THREE.Vector3) => void) | null = null;
   private readonly world: TrenchWorld;
   private readonly debris: Debris;
   private readonly frame = newFrame();
@@ -114,6 +118,7 @@ export class Lasers {
     this.cooldown -= dt;
     if (ship.firing && this.cooldown <= 0 && this.bolts.length + 2 <= MAX_BOLTS) {
       this.cooldown = 1 / FIRE_RATE;
+      this.onFire?.();
       this.dir.set(0, 0, -1).applyQuaternion(ship.quaternion);
       this.right.set(1, 0, 0).applyQuaternion(ship.quaternion);
       this.up.set(0, 1, 0).applyQuaternion(ship.quaternion);
@@ -195,6 +200,11 @@ export class Lasers {
   /** Throws sparks and wall chunks from a sample of the destroyed cells; chunks inherit part of the bolt's velocity. */
   private burst(cells: Array<[number, number, number]>, bolt: { dir: THREE.Vector3; speed: number } | null): void {
     if (cells.length === 0) return;
+    if (this.onObstacleBlast) {
+      const [u0, v0, s0] = cells[0];
+      const f0 = this.world.path.sample(s0, this.frame);
+      this.onObstacleBlast(this.at.copy(f0.pos).addScaledVector(f0.right, u0).addScaledVector(f0.up, v0));
+    }
     const stride = Math.max(1, Math.floor(cells.length / DEBRIS_PER_HIT));
     const chunkStride = Math.max(1, Math.floor(cells.length / CHUNKS_PER_HIT));
     for (let i = 0; i < cells.length; i += 1) {

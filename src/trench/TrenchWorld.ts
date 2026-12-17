@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { settings } from '../config/settings.ts';
+import { difficulty } from '../game/Difficulty.ts';
 import { ObstacleField, obstacleVersion, type Obstacle } from './Obstacles.ts';
 import { ZoneMap } from './Zones.ts';
 import {
@@ -8,6 +9,7 @@ import {
   TrenchPath,
   bankHeight,
   floorDrop,
+  halfWidth,
   newFrame,
   rimHeight,
   slopeWidth,
@@ -64,8 +66,17 @@ export class TrenchWorld {
       tunnelChance: settings.tunnelChance,
       tunnelGapWidth: settings.tunnelGapWidth,
       tunnelGapHeight: settings.tunnelGapHeight,
-      tunnelLength: settings.tunnelLength,
-      zones: new ZoneMap(this.seed, { turretChance: settings.zoneTurretChance, quietChance: settings.zoneQuietChance, length: settings.zoneLength }),
+      get tunnelLength() {
+        return settings.tunnelLength + difficulty.gain('tunnelLength');
+      },
+      zones: new ZoneMap(this.seed, {
+        // Read when each block is first looked at, so zones further ahead pick up the current difficulty.
+        get turretChance() {
+          return Math.min(1 - settings.zoneQuietChance, settings.zoneTurretChance + difficulty.gain('zoneTurretChance'));
+        },
+        quietChance: settings.zoneQuietChance,
+        length: settings.zoneLength,
+      }),
     });
   }
 
@@ -274,6 +285,7 @@ export class TrenchWorld {
       const rim = rimHeight(s);
       const h = drop + rim;
       const sw = slopeWidth(s);
+      const hw = halfWidth(s);
       // Heading change per metre; positive turns towards +right, making the +u side the inside of the bend.
       const curvature = this.path.sample(s + 1, this.nextFrame).yaw - f.yaw;
       const radius = Math.abs(curvature) > 1e-5 ? 1 / Math.abs(curvature) : Infinity;
@@ -282,19 +294,19 @@ export class TrenchWorld {
         const pts: Pt[] = [];
         for (let i = 1; i <= bankSteps; i++) {
           const t = i / bankSteps;
-          pts.push({ u: sign * (HALF + t * sw), v: bankHeight(t, s, k), plain: false, edge: t * sw });
+          pts.push({ u: sign * (hw + t * sw), v: bankHeight(t, s, k), plain: false, edge: t * sw });
         }
         const top = bankHeight(1, s, k);
         const inside = sign * curvature > 0;
         // Compress the plain smoothly (never past the bend's centre) so it doesn't cross over neighbouring sections.
-        const reach = inside ? Math.max(TURN_REACH * radius - HALF - sw, 10) : Infinity;
+        const reach = inside ? Math.max(TURN_REACH * radius - hw - sw, 10) : Infinity;
         for (const o of PLAIN_OFFSETS.slice(1)) {
           const lateral = Number.isFinite(reach) ? reach * Math.tanh(o / reach) : o;
-          pts.push({ u: sign * (HALF + sw + lateral), v: top, plain: true, edge: sw + o });
+          pts.push({ u: sign * (hw + sw + lateral), v: top, plain: true, edge: sw + o });
         }
         return pts;
       };
-      const floorEdge = (sign: number): Pt => ({ u: sign * HALF, v: 0, plain: false, edge: 0 });
+      const floorEdge = (sign: number): Pt => ({ u: sign * hw, v: 0, plain: false, edge: 0 });
       const pts: Pt[] = [...side(-1).reverse(), floorEdge(-1), floorEdge(1), ...side(1)];
 
       for (let strip = 0; strip < strips; strip++) {

@@ -2,24 +2,53 @@ import * as THREE from 'three';
 import type { Renderer } from '../scene/Renderer.ts';
 import { glows } from '../scene/Bloom.ts';
 import { settings } from '../config/settings.ts';
-import { FORWARD_SPEED, MAX_VERTICAL_SPEED, PLAYER_LATERAL_SPEED, PLAYER_RESPONSE } from '../config/constants.ts';
+import { bus } from '../core/EventBus.ts';
+import { director, setAtmosZone, setMusic } from '../audio/audio.ts';
+import { GameEvents, type SpatialPayload } from '../config/events.ts';
+import type { EnemyShot } from '../game/EnemyLasers.ts';
+import {
+  COUNTDOWN_START_S,
+  COUNTDOWN_STEP_S,
+  FORWARD_SPEED,
+  INTRO_HEIGHT,
+  INTRO_PITCH,
+  INTRO_S,
+  INTRO_SIDE,
+  MAX_VERTICAL_SPEED,
+  PLAYER_LATERAL_SPEED,
+  PLAYER_RESPONSE,
+} from '../config/constants.ts';
 import { MAX_HEALTH, Player } from '../game/Player.ts';
 import { highScores } from '../game/HighScores.ts';
+import { difficulty } from '../game/Difficulty.ts';
+import { hueShift } from '../trench/Hue.ts';
 import type { Debris } from '../game/Debris.ts';
 import { Lasers } from '../game/Lasers.ts';
-import { EnemyLasers, ENEMY_BOLT_DAMAGE } from '../game/EnemyLasers.ts';
+import { EnemyLasers, ENEMY_BOLT_DAMAGE, ENEMY_BOLT_SPEED } from '../game/EnemyLasers.ts';
 import { Enemies } from '../game/Enemies.ts';
 import { Turrets } from '../game/Turrets.ts';
 import { Wow } from '../game/Wow.ts';
 import { BACKDROP_ALTITUDE, BACKDROP_PITCH, PITCH_FOLLOW, type Backdrop } from '../game/Backdrop.ts';
 import { Hud } from '../ui/Hud.ts';
-import { blockedAt, holeOverlap, SHIP_RADIUS } from '../trench/Obstacles.ts';
+import { Flash } from '../ui/Flash.ts';
+import { blockedAt, clearance, holeOverlap, SHIP_RADIUS, verticalGap } from '../trench/Obstacles.ts';
+
+/** A barrier passed with less than this gap (m) to the ship's edge, without a hit, counts as a near miss. */
+const BARRIER_NEAR_MISS = 2.5;
+/** Health restored for flying under a full-width barrier without touching it. */
+const BARRIER_HEAL = 2;
+/** The obstacle whump starts this long (s) before the ship reaches the obstacle's middle. */
+const WHUMP_LEAD_S = 0.25;
+/** Vertical distance (m) at which the whump is half as loud as for an obstacle at the ship's height. */
+const WHUMP_FALLOFF = 6;
+const WHUMP_MIN_GAIN = 0.03;
 import type { Sky } from '../trench/Sky.ts';
-import { TRENCH_WIDTH, floorDrop, newFrame, rimHeight, slopeWidth, terrainV } from '../trench/TrenchPath.ts';
+import { floorDrop, halfWidth, newFrame, rimHeight, slopeWidth, terrainV, valleyBlend } from '../trench/TrenchPath.ts';
 import { TrenchWorld, TRENCH_BEHIND } from '../trench/TrenchWorld.ts';
 import { VIEW_DISTANCE, type RenderMode } from '../trench/TrenchMaterial.ts';
 import type { GoFn, Scene } from './Scene.ts';
 
+const COUNTDOWN_WORDS = ['3', '2', '1', 'GO!'];
 const TURRET_BOLT_CORE = 0xd8ecff;
 const TURRET_BOLT_GLOW = 0x1e6bff;
 const WALL_BOLT_CORE = 0xffe0d8;
@@ -30,6 +59,9 @@ const BOUNCE_SPEED = 14;
 const BOUNCE_TIME = 0.35;
 // Metres of travel over which the path's turn rate is converted into drift speed when lateral guidance is off.
 const DRIFT_REACH = 25;
+const DRIFT_RAMP_S = 2;
+/** Bolts of one volley leave within this distance (m) of each other. */
+const VOLLEY_SPREAD = 6;
 const SIDE_MARGIN = 1.5;
 const MIN_HEIGHT = 1.2;
 const CEILING_ALLOWANCE = 2.5;
@@ -51,7 +83,6 @@ const BARRIER_DAMAGE = 10;
 const TUNNEL_ENTRANCE_MIN_DAMAGE = 10;
 /** Share of the ship over the opening at which the entrance damage bottoms out at the minimum. */
 const TUNNEL_ENTRANCE_FULL_OVERLAP = 0.6;
-const TUNNEL_BONUS_HEALTH = 20;
 
 /** Hitting the entrance wall: no overlap with the opening is fatal, mostly over it costs the minimum, linear in between. */
 function tunnelEntranceDamage(overlap: number): number {
@@ -81,6 +112,8 @@ const DEATH_RISE_SPEED = 10;
 const DEATH_TEXT_AT = 1.2;
 const DEATH_RETURN_AT = 5.5;
 const DEATH_END_AT = DEATH_RETURN_AT + DEATH_TURN_TIME;
+// Halfway through the turn back to face forward the camera looks square across the trench, so the obstacles can vanish unseen.
+const DEATH_CLEAR_AT = DEATH_RETURN_AT + DEATH_TURN_TIME / 2;
 const DEATH_SPARKS = 220;
 const DEATH_CHUNKS = 60;
 
@@ -128,15 +161,31 @@ export class GameScene implements Scene {
   private enemies: Enemies | null = null;
   /** Seconds until the next enemy is introduced. */
   private spawnTimer = 3;
+  /** Seconds into the opening cinematic while it plays, otherwise -1. */
+  private introT = -1;
+  /** Seconds since the game started, for the count-down text. */
+  private clockT = 0;
+  /** Where the distance travelled counts from: the end of the opening cinematic. */
+  private distanceBase = 0;
+  private countdownStep = 0;
+  private volleyAt: THREE.Vector3 | null = null;
+  private readonly listenerForward = new THREE.Vector3();
+  private readonly listenerUp = new THREE.Vector3();
+  /** Seconds since the player took control; eases the bend drift in so the hand-over has no jolt. */
+  private controlT = 0;
   /** How far the ship's heading is turned off the path direction by lateral drift (radians). */
   private driftHeading = 0;
   public readonly player = new Player();
   private readonly hud = new Hud();
+  private readonly flash = new Flash();
   private readonly wow = new Wow();
   private score = 0;
   private scrapeT = 0;
   /** Obstacles that have already hurt the ship, so each one only counts once. */
   private readonly hitIds = new Set<number>();
+  /** Smallest gap between the ship and each barrier it is crossing, for the near-miss whizz. */
+  private readonly barGap = new Map<number, number>();
+  private readonly whumped = new Set<number>();
   /** Beams passed cleanly in a row. */
   private streak = 0;
   private streakS0 = 0;
@@ -156,12 +205,14 @@ export class GameScene implements Scene {
   public enter(go: GoFn): void {
     this.go = go;
     this.backdrop.stop();
+    setMusic(false, INTRO_S * 1000);
     this.handedOver = false;
     this.hud.show(true);
     this.score = 0;
     this.scrapeT = 0;
     this.hitIds.clear();
-    this.streak = 0;
+    this.barGap.clear();
+    this.whumped.clear();
     this.streakS0 = 0;
     this.inTunnel = false;
     this.tunnelClean = false;
@@ -180,12 +231,16 @@ export class GameScene implements Scene {
     this.speed = FORWARD_SPEED;
     this.driftHeading = 0;
     this.player.reset();
+    difficulty.reset();
+    hueShift.value = 0;
     const seed = Math.floor(Math.random() * 1e9);
     this.world = new TrenchWorld(seed);
     this.world.setMode(this.mode);
     this.debris.mode = this.mode;
     this.world.update(0, true);
     this.lasers = new Lasers(this.world, this.debris);
+    this.lasers.onFire = () => bus.emit<SpatialPayload>(GameEvents.shipFires, { position: this.camPos.clone() });
+    this.lasers.onObstacleBlast = (pos) => bus.emit<SpatialPayload>(GameEvents.obstacleDestroyed, { position: pos.clone() });
     this.enemyLasers = new EnemyLasers(this.world, this.debris, this.lasers);
     this.turretLasers = new EnemyLasers(this.world, this.debris, this.lasers, TURRET_BOLT_CORE, TURRET_BOLT_GLOW);
     this.turretLasers.target = { hit: (at) => this.enemies?.hit(at, settings.turretBoltDamage) ?? false };
@@ -194,14 +249,18 @@ export class GameScene implements Scene {
       hit: (at) => {
         const enemies = this.enemies;
         if (enemies?.hit(at)) {
+          bus.emit(GameEvents.opponentHit);
+          if (!enemies.lastHitKilled) bus.emit<SpatialPayload>(GameEvents.enemyHit, { position: at.clone() });
           this.addScore(SCORE_ENEMY_HIT + (enemies.lastHitKilled ? SCORE_ENEMY_KILL : 0));
           return true;
         }
         if (this.turrets?.hit(at)) {
+          bus.emit(GameEvents.opponentHit);
           this.addScore(SCORE_GROUND_TURRET_HIT);
           return true;
         }
         if (this.wallTurrets?.hit(at)) {
+          bus.emit(GameEvents.opponentHit);
           this.addScore(SCORE_WALL_TURRET_HIT);
           return true;
         }
@@ -212,12 +271,20 @@ export class GameScene implements Scene {
     for (const m of [this.lasers.mesh, this.enemyLasers.mesh, this.turretLasers.mesh, this.wallTurretLasers.mesh]) glows(m);
     this.renderer.scene.add(this.sky.group, this.world.group, this.lasers.mesh, this.enemyLasers.mesh, this.turretLasers.mesh, this.wallTurretLasers.mesh, this.debris.mesh);
     this.spawnTimer = 3;
+    this.introT = 0;
+    this.clockT = 0;
+    this.distanceBase = 0;
+    this.u = INTRO_SIDE;
+    this.v = INTRO_HEIGHT;
+    this.countdownStep = 0;
+    this.controlT = 0;
     const world = this.world;
     Enemies.create(world.path).then((enemies) => {
       if (this.world !== world) {
         enemies.dispose();
         return;
       }
+      enemies.onDestroyed = (pos, velocity) => bus.emit<SpatialPayload>(GameEvents.explosion, { position: pos.clone(), velocity: velocity.clone() });
       this.enemies = enemies;
       this.renderer.scene.add(enemies.group);
     }).catch(console.error);
@@ -226,6 +293,7 @@ export class GameScene implements Scene {
         turrets.dispose();
         return;
       }
+      turrets.onDestroyed = (pos) => bus.emit<SpatialPayload>(GameEvents.explosion, { position: pos.clone() });
       this.turrets = turrets;
       this.renderer.scene.add(turrets.group);
     }).catch(console.error);
@@ -234,6 +302,7 @@ export class GameScene implements Scene {
         turrets.dispose();
         return;
       }
+      turrets.onDestroyed = (pos) => bus.emit<SpatialPayload>(GameEvents.explosion, { position: pos.clone() });
       this.wallTurrets = turrets;
       this.renderer.scene.add(turrets.group);
     }).catch(console.error);
@@ -246,27 +315,18 @@ export class GameScene implements Scene {
     window.removeEventListener('keydown', this.onDown);
     window.removeEventListener('keyup', this.onUp);
     this.held.clear();
+    difficulty.reset();
     highScores.pending = this.score;
-    highScores.distance = this.s;
+    highScores.distance = this.s - this.distanceBase;
     this.hud.show(false);
+    this.flash.clear();
     this.wow.reset();
     this.renderer.scene.remove(this.wow.sprite);
     if (!this.handedOver) this.renderer.scene.remove(this.sky.group, this.debris.mesh);
-    if (this.enemies) {
-      this.renderer.scene.remove(this.enemies.group);
-      this.enemies.dispose();
-      this.enemies = null;
-    }
-    if (this.turrets) {
-      this.renderer.scene.remove(this.turrets.group);
-      this.turrets.dispose();
-      this.turrets = null;
-    }
-    if (this.wallTurrets) {
-      this.renderer.scene.remove(this.wallTurrets.group);
-      this.wallTurrets.dispose();
-      this.wallTurrets = null;
-    }
+    this.clearHostiles();
+    director.clear();
+    setAtmosZone(null);
+    setMusic(true);
     if (this.wallTurretLasers) {
       this.renderer.scene.remove(this.wallTurretLasers.mesh);
       this.wallTurretLasers.dispose();
@@ -295,6 +355,25 @@ export class GameScene implements Scene {
     if (!this.handedOver) this.backdrop.start(this.mode);
   }
 
+  /** Removes the enemy fighters and both kinds of turret. */
+  private clearHostiles(): void {
+    if (this.enemies) {
+      this.renderer.scene.remove(this.enemies.group);
+      this.enemies.dispose();
+      this.enemies = null;
+    }
+    if (this.turrets) {
+      this.renderer.scene.remove(this.turrets.group);
+      this.turrets.dispose();
+      this.turrets = null;
+    }
+    if (this.wallTurrets) {
+      this.renderer.scene.remove(this.wallTurrets.group);
+      this.wallTurrets.dispose();
+      this.wallTurrets = null;
+    }
+  }
+
   public onKey(code: string): void {
     if (code === 'Escape') this.go('gameOver');
     if (code === 'KeyV') {
@@ -313,10 +392,17 @@ export class GameScene implements Scene {
       return;
     }
 
+    this.updateCountdown(dt);
+    if (this.introT >= 0) {
+      this.updateIntro(dt);
+      return;
+    }
     // Read player input axes.
     // Horizontal: right = +1, left = -1.
     // Steering is ignored briefly after a side-wall bounce so the ship can't be held against the wall.
     this.bounceT = Math.max(0, this.bounceT - dt);
+    this.controlT += dt;
+    difficulty.tick(dt);
     this.floorT = Math.max(0, this.floorT - dt);
     const ax = this.bounceT > 0 ? 0 : this.axis(KEYS.right) - this.axis(KEYS.left);
 
@@ -343,14 +429,15 @@ export class GameScene implements Scene {
 
     // Determine current movement limits based on trench shape.
     const maxU =
-      TRENCH_WIDTH / 2 +
+      halfWidth(this.s) +
       slopeWidth(this.s) * 0.9 -
       SIDE_MARGIN;
 
     // Without lateral guidance the ship keeps flying straight through bends, so it drifts towards the outside.
     // The drift speed is the path's turn rate times DRIFT_REACH, which is about the ship's lateral top speed at the tightest bend.
     const turn = this.world.path.sample(this.s + 1, this.aheadFrame).yaw - this.world.path.sample(this.s, this.frame).yaw;
-    const driftU = this.bounceT > 0 ? 0 : -(1 - settings.guidance) * turn * this.speed * DRIFT_REACH;
+    const driftRamp = THREE.MathUtils.smoothstep(this.controlT, 0, DRIFT_RAMP_S);
+    const driftU = this.bounceT > 0 ? 0 : -(1 - settings.guidance) * turn * this.speed * DRIFT_REACH * driftRamp;
     this.driftHeading += (Math.atan2(driftU, this.speed) - this.driftHeading) * k;
 
     // Position the player would like to move to this frame.
@@ -396,6 +483,10 @@ export class GameScene implements Scene {
     let shotHit = false;
     for (const o of this.world.obstacles.range(prevS, this.s)) {
       if (o.grid.count === 0 || this.s < o.s0 || prevS > o.s1) continue;
+      if (o.kind === 'bar' && !o.blocking) {
+        const gap = clearance(o, this.u, this.v, SHIP_RADIUS, BARRIER_NEAR_MISS);
+        this.barGap.set(o.id, Math.min(this.barGap.get(o.id) ?? BARRIER_NEAR_MISS, gap));
+      }
       if (!blockedAt(o, this.u, this.v, SHIP_RADIUS)) continue;
       hit = true;
       this.lasers?.smash(o, this.u, this.v, this.s);
@@ -410,6 +501,7 @@ export class GameScene implements Scene {
       this.scrapeT = SCRAPE_INTERVAL;
     }
     if (this.shotPending > 0) {
+      this.flash.trigger();
       damage += this.shotPending;
       this.shotPending = 0;
       shotHit = true;
@@ -452,6 +544,40 @@ export class GameScene implements Scene {
     this.placeCamera(dt);
   }
 
+  /** The opening swoop: the camera flies down and in from high above the valley while the ship cruises on, uncontrollable and unharmed. */
+  private updateIntro(dt: number): void {
+    this.introT += dt;
+    const p = Math.min(1, this.introT / INTRO_S);
+    const e = THREE.MathUtils.smootherstep(p, 0, 1);
+    const prevU = this.u;
+    this.s += this.speed * dt;
+    this.u = INTRO_SIDE * (1 - e);
+    this.v = 4 + (INTRO_HEIGHT - 4) * Math.pow(1 - e, 1.3);
+    // The sideways sweep is what banks the camera, through the usual bank response.
+    this.velU = dt > 0 ? (this.u - prevU) / dt : 0;
+    this.velV = 0;
+    this.distanceBase = this.s;
+    if (this.introT >= INTRO_S) {
+      this.introT = -1;
+      this.u = 0;
+      this.v = 4;
+      this.velU = 0;
+    }
+    this.updateWorld(dt, false);
+    this.placeCamera(dt);
+  }
+
+  /** Each count-down word appears in turn and bursts into sparks, like a bonus word. */
+  private updateCountdown(dt: number): void {
+    if (this.countdownStep >= COUNTDOWN_WORDS.length) return;
+    this.clockT += dt;
+    const due = Math.floor((this.clockT - COUNTDOWN_START_S) / COUNTDOWN_STEP_S);
+    if (due >= this.countdownStep) {
+      this.wow.trigger(COUNTDOWN_WORDS[this.countdownStep]);
+      this.countdownStep++;
+    }
+  }
+
   private updateWorld(dt: number, firing: boolean): void {
     const world = this.world!;
     world.update(this.s);
@@ -459,26 +585,38 @@ export class GameScene implements Scene {
     this.lasers?.update(dt, { position: this.renderer.camera.position, quaternion: this.renderer.camera.quaternion, s: this.s, speed: this.speed, firing });
     this.debris.update(dt);
     this.wow.update(dt, this.renderer.camera, this.speed, this.debris);
-    this.hud.update(dt, this.player.health, this.score, this.s);
+    this.hud.update(dt, this.player.health, this.score, this.s - this.distanceBase);
 
-    if (this.enemies) {
+    if (this.enemies && this.introT < 0) {
       this.spawnTimer -= dt;
       if (this.spawnTimer <= 0) {
         this.spawnTimer = Infinity;
         this.enemies.spawn();
       }
       this.enemies.update(dt, this.s, world.obstacles);
-      for (const shot of this.enemies.shots) this.enemyLasers?.fire(shot);
+      this.volleyAt = null;
+      for (const shot of this.enemies.shots) {
+        this.enemyLasers?.fire(shot);
+        this.announceShot(shot, GameEvents.enemyFires);
+      }
     }
     this.shotPending += (this.enemyLasers?.update(dt, this.renderer.camera.position, this.s) ?? 0) * ENEMY_BOLT_DAMAGE;
     if (this.turrets) {
       this.turrets.update(dt, this.renderer.camera.position, this.s, this.speed, world.obstacles);
-      for (const shot of this.turrets.shots) this.turretLasers?.fire(shot);
+      this.volleyAt = null;
+      for (const shot of this.turrets.shots) {
+        this.turretLasers?.fire(shot);
+        this.announceShot(shot, GameEvents.groundTurretFires);
+      }
     }
     this.shotPending += (this.turretLasers?.update(dt, this.renderer.camera.position, this.s) ?? 0) * settings.turretBoltDamage;
     if (this.wallTurrets) {
       this.wallTurrets.update(dt, this.renderer.camera.position, this.s, this.speed, world.obstacles);
-      for (const shot of this.wallTurrets.shots) this.wallTurretLasers?.fire(shot);
+      this.volleyAt = null;
+      for (const shot of this.wallTurrets.shots) {
+        this.wallTurretLasers?.fire(shot);
+        this.announceShot(shot, GameEvents.wallTurretFires);
+      }
     }
     this.shotPending += (this.wallTurretLasers?.update(dt, this.renderer.camera.position, this.s) ?? 0) * settings.turretBoltDamage;
   }
@@ -487,9 +625,9 @@ export class GameScene implements Scene {
     this.score += points;
   }
 
-  private bonus(): void {
+  private bonus(sub?: string): void {
     this.addScore(SCORE_BONUS);
-    this.wow.trigger();
+    this.wow.trigger(undefined, sub);
   }
 
   /** Awards the tunnel and beam-run bonuses for what the ship has just flown past; `hit` is whether it was hurt this frame. */
@@ -501,13 +639,24 @@ export class GameScene implements Scene {
       } else if (o.tunnelPart === 'end' && this.inTunnel && prevS < o.s1 && this.s >= o.s1) {
         this.inTunnel = false;
         if (this.tunnelClean) {
-          this.bonus();
-          this.player.heal(TUNNEL_BONUS_HEALTH);
+          this.bonus('health bonus');
+          this.player.heal(difficulty.tunnelBonus());
         }
       } else if (o.kind === 'bar' && !o.blocking && prevS < o.s1 && this.s >= o.s1) {
         // Only beams flown under in a trench at most BARRIER_MAX_WALL high count, and all five must fit within BARRIER_RUN_LENGTH.
         const mid = (o.s0 + o.s1) / 2;
+        const gap = this.barGap.get(o.id);
+        this.barGap.delete(o.id);
+        if (gap !== undefined && gap < BARRIER_NEAR_MISS && !this.hitIds.has(o.id)) {
+          bus.emit<SpatialPayload>(GameEvents.barrierNearMiss, { position: this.camPos.clone() });
+        }
         const lowWall = rimHeight(mid) + floorDrop(mid) <= BARRIER_MAX_WALL;
+        // Any beam flown under without a touch heals, wherever its clear way was.
+        const beamMid = o.grid.v0 + o.grid.nv / 2;
+        if (!this.hitIds.has(o.id) && this.v < beamMid) {
+          this.player.heal(BARRIER_HEAL);
+          this.wow.trigger(`+${BARRIER_HEAL}`, 'health bonus');
+        }
         const clean = !this.hitIds.has(o.id) && o.passUnder === true && this.v < o.gv && lowWall;
         if (!clean || o.s1 - this.streakS0 > BARRIER_RUN_LENGTH) this.streak = 0;
         if (!clean) continue;
@@ -524,6 +673,8 @@ export class GameScene implements Scene {
   private startDeath(): void {
     if (this.deathT >= 0 || !this.world) return;
     this.deathT = 0;
+    setMusic(true);
+    bus.emit(GameEvents.shipDestroyed);
     this.world.behind = VIEW_DISTANCE;
     this.velU = 0;
     this.velV = 0;
@@ -546,6 +697,10 @@ export class GameScene implements Scene {
     this.shake += ((this.deathT < 0.5 ? 1 : 0) - this.shake) * (1 - Math.exp(-SHAKE_DECAY * dt));
     const ceiling = Math.max(rimHeight(this.s) + BACKDROP_ALTITUDE, terrainV(this.u, this.s) + 3);
     this.v = Math.max(Math.min(this.v + DEATH_RISE_SPEED * dt, ceiling), terrainV(this.u, this.s) + 3);
+    if (this.deathT >= DEATH_CLEAR_AT) {
+      this.world?.setEmpty(true);
+      this.clearHostiles();
+    }
     this.updateWorld(dt, false);
     this.placeCamera(dt);
     if (this.deathT >= DEATH_TEXT_AT) this.backdrop.showBanner(true);
@@ -605,8 +760,9 @@ export class GameScene implements Scene {
     // 1 while looking back at the wreckage; the two turns together are a full circle, ending facing forward again.
     const lookBack = turnOut - turnBack;
     const yaw = -(f.yaw + this.driftHeading) + Math.PI * (turnOut + turnBack);
+    const intro = this.introT >= 0 ? Math.pow(1 - THREE.MathUtils.smootherstep(this.introT / INTRO_S, 0, 1), 1.3) : 0;
     cam.rotation.set(
-      f.pitch * PITCH_FOLLOW * (1 - lookBack) - DEATH_LOOK_DOWN * lookBack - BACKDROP_PITCH * turnBack,
+      f.pitch * PITCH_FOLLOW * (1 - lookBack) - DEATH_LOOK_DOWN * lookBack - BACKDROP_PITCH * turnBack - INTRO_PITCH * intro,
       yaw,
       this.roll,
       'YXZ'
@@ -628,6 +784,8 @@ export class GameScene implements Scene {
       yaw,
     );
 
+    this.updateAudio(dt);
+    this.flash.update(dt);
     // Apply collision shake to camera position and rotation.
     if (this.shake > 0.01) {
       // Random value between -1 and +1.
@@ -651,6 +809,50 @@ export class GameScene implements Scene {
       cam.rotation.y += j() * SHAKE_ANGLE * a;
       cam.rotation.z += j() * SHAKE_ANGLE * 2 * a;
     }
+  }
+
+  /** A fighter's volley has several bolts leaving a few metres apart; they make one sound, so only the first is announced. */
+  private announceShot(shot: EnemyShot, event: typeof GameEvents.enemyFires | typeof GameEvents.groundTurretFires | typeof GameEvents.wallTurretFires): void {
+    if (this.volleyAt && this.volleyAt.distanceToSquared(shot.position) < VOLLEY_SPREAD * VOLLEY_SPREAD) return;
+    this.volleyAt = shot.position;
+    // The sound is the bolt itself, so it moves at the bolt's velocity rather than the shooter's.
+    const velocity = shot.direction.clone().multiplyScalar(shot.speed ?? ENEMY_BOLT_SPEED);
+    bus.emit<SpatialPayload>(event, { position: shot.position, velocity });
+  }
+
+  /** Feeds the camera (the player's ears) and the bolts in flight to the audio director. Called before the camera shake is applied. */
+  private updateAudio(dt: number): void {
+    if (dt <= 0) return;
+    const cam = this.renderer.camera;
+    this.listenerForward.set(0, 0, -1).applyQuaternion(cam.quaternion);
+    this.listenerUp.set(0, 1, 0).applyQuaternion(cam.quaternion);
+    director.setListener(this.camPos, this.listenerForward, this.listenerUp, dt);
+    // Open ground is where ground turrets can stand (see Turrets.place); the ambience goes quiet once the ship is destroyed.
+    setAtmosZone(this.deathT >= 0 ? null : this.inTunnel ? 'tunnel' : valleyBlend(this.s) >= 0.15 ? 'open' : 'trench');
+    if (this.enemyLasers) director.watchBolts(this.enemyLasers.active, dt);
+    if (this.turretLasers) director.watchBolts(this.turretLasers.active, dt);
+    director.syncLoops('enemyEngine', this.enemies?.emitters ?? []);
+    if (this.wallTurretLasers) director.watchBolts(this.wallTurretLasers.active, dt);
+    if (this.deathT < 0) this.whump(dt);
+  }
+
+  /** Emits the whump for each obstacle the ship is about to pass: WHUMP_LEAD_S before its middle, louder the closer it is in height. */
+  private whump(dt: number): void {
+    const world = this.world;
+    if (!world || this.speed <= 0) return;
+    for (const o of world.obstacles.range(this.s, this.s + this.speed * (WHUMP_LEAD_S + dt))) {
+      if (o.kind === 'tunnel' || o.kind === 'partial' || this.whumped.has(o.id)) continue;
+      const t = ((o.s0 + o.s1) / 2 - this.s) / this.speed;
+      if (t > WHUMP_LEAD_S + dt) continue;
+      this.whumped.add(o.id);
+      if (t <= 0) continue;
+      const gap = verticalGap(o, this.v);
+      const gain = 1 / (1 + (gap / WHUMP_FALLOFF) ** 2);
+      if (gain < WHUMP_MIN_GAIN) continue;
+      // The trigger lands in (LEAD, LEAD + dt]; the delay makes up the difference, less half a frame for the director's next update.
+      bus.emit<SpatialPayload>(GameEvents.obstaclePass, { position: this.camPos.clone(), gain, delayMs: Math.max(0, t - WHUMP_LEAD_S - dt / 2) * 1000 });
+    }
+    if (this.whumped.size > 400) this.whumped.clear();
   }
 
   private axis(codes: string[]): number {
