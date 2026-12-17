@@ -74,10 +74,16 @@ export const MUZZLE_COLOUR: [number, number, number] = [255, 0, 255];
  * Finds the muzzle markers (voxels of MUZZLE_COLOUR), removes them from the model so they are not drawn, and returns each
  * connected group's centre in game space (same scale and orientation as meshVox). Call it before meshVox.
  */
-export function extractMuzzles(model: VoxModel, voxelSize: number, orient: VoxOrientation): THREE.Vector3[] {
+export function extractMuzzles(
+  model: VoxModel,
+  voxelSize: number,
+  orient: VoxOrientation,
+  colour: [number, number, number] = MUZZLE_COLOUR,
+  remove = true,
+): THREE.Vector3[] {
   const marker = new Set<number>();
   model.palette.forEach(([r, g, b], i) => {
-    if (i > 0 && r === MUZZLE_COLOUR[0] && g === MUZZLE_COLOUR[1] && b === MUZZLE_COLOUR[2]) marker.add(i);
+    if (i > 0 && r === colour[0] && g === colour[1] && b === colour[2]) marker.add(i);
   });
   const flip = orient.noseAtHighX ? 1 : -1;
   const out: THREE.Vector3[] = [];
@@ -99,7 +105,7 @@ export function extractMuzzles(model: VoxModel, voxelSize: number, orient: VoxOr
           const [x, y, z] = stack.pop()!;
           sum = [sum[0] + x + 0.5, sum[1] + y + 0.5, sum[2] + z + 0.5];
           n++;
-          model.cells[index(x, y, z)] = 0;
+          if (remove) model.cells[index(x, y, z)] = 0;
           for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
             const nx = x + dx, ny = y + dy, nz = z + dz;
             if (nx < 0 || ny < 0 || nz < 0 || nx >= model.sx || ny >= model.sy || nz >= model.sz) continue;

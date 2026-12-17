@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BLOOM_LAYER } from '../scene/Bloom.ts';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { PALETTE } from '../config/palette.ts';
 import { newFrame, terrainV, type TrenchPath } from '../trench/TrenchPath.ts';
@@ -29,6 +30,39 @@ const CHUNK_TUMBLE = 6;
 const GRAVITY = 30;
 const RESTITUTION = 0.45;
 const FRICTION = 0.15;
+
+// Chunk look mirrors the trench wall: neon = dark fill with glowing voxel edges, solid = shaded voxels with dark seams.
+const CHUNK_VERT = /* glsl */ `
+varying vec2 vUv;
+varying vec3 vBase;
+varying float vShade;
+void main() {
+  vUv = uv;
+  vBase = instanceColor;
+  vShade = color.r;
+  vec4 mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv;
+}
+`;
+const CHUNK_FRAG = /* glsl */ `
+uniform float uMode;
+uniform vec3 uFill;
+varying vec2 vUv;
+varying vec3 vBase;
+varying float vShade;
+void main() {
+  vec2 d = min(vUv, 1.0 - vUv) / max(fwidth(vUv), vec2(1e-4));
+  float edge = 1.0 - min(min(d.x, d.y) / 1.6, 1.0);
+  vec3 col;
+  if (uMode > 0.5) {
+    col = mix(uFill + 0.03, vBase * 1.5, edge);
+  } else {
+    col = vBase * vShade * (1.0 - 0.5 * edge);
+  }
+  gl_FragColor = vec4(col, 1.0);
+  #include <colorspace_fragment>
+}
+`;
 
 /** Builds a random flat slab: a connected blob of 3-6 voxels in a 3x3 layer, sometimes with a second layer on part of it. */
 function makeSlab(): THREE.BufferGeometry {
@@ -75,7 +109,9 @@ export class Debris {
   /** Trench path, set when a world exists; chunks need it to collide with the terrain. */
   public path: TrenchPath | null = null;
   /** Render mode of the trench (1 neon, 0 solid); chunks take the matching wall colour. */
-  public mode: RenderMode = 1;
+  public get mode(): RenderMode { return this.chunkUniforms.uMode.value as RenderMode; }
+  public set mode(m: RenderMode) { this.chunkUniforms.uMode.value = m; }
+  private readonly chunkUniforms = { uMode: { value: 1 }, uFill: { value: new THREE.Color(PALETTE.fill) } };
   private readonly colour = new THREE.Color();
   /** Wall chunks (children of `mesh`, so they are added to and removed from the scene with it). */
   private readonly chunks: THREE.InstancedMesh[] = [];
@@ -101,11 +137,17 @@ export class Debris {
     const material = new THREE.MeshBasicMaterial({ color: PALETTE.orange, fog: false, toneMapped: false });
     this.mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(SIZE, SIZE, SIZE), material, MAX_PARTICLES);
     this.mesh.frustumCulled = false;
+    this.mesh.layers.enable(BLOOM_LAYER);
     this.mesh.count = MAX_PARTICLES;
     this.m.makeScale(0, 0, 0);
     for (let i = 0; i < MAX_PARTICLES; i++) this.mesh.setMatrixAt(i, this.m);
 
-    const chunkMaterial = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+    const chunkMaterial = new THREE.ShaderMaterial({
+      vertexColors: true,
+      uniforms: this.chunkUniforms,
+      vertexShader: CHUNK_VERT,
+      fragmentShader: CHUNK_FRAG,
+    });
     for (let k = 0; k < SLAB_VARIANTS; k++) {
       const chunks = new THREE.InstancedMesh(makeSlab(), chunkMaterial, CHUNKS_PER_VARIANT);
       chunks.frustumCulled = false;

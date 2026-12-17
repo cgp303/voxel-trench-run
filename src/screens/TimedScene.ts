@@ -3,7 +3,8 @@ import type { GoFn, Scene, SceneId } from './Scene.ts';
 export interface TimedSceneConfig {
   /** Time before automatically moving to `next`. Use Infinity to wait for a key. */
   durationMs: number;
-  next: SceneId;
+  /** Scene to move to after the time is up; may be chosen when it happens. */
+  next: SceneId | (() => SceneId);
   /** Key codes that move to another scene immediately. */
   keys?: Partial<Record<string, SceneId>>;
 }
@@ -28,7 +29,8 @@ export class TimedScene implements Scene {
   public update(dt: number): void {
     this.elapsedMs += dt * 1000;
     if (this.elapsedMs >= this.config.durationMs) {
-      this.go(this.config.next);
+      const next = this.config.next;
+      this.go(typeof next === 'function' ? next() : next);
     }
   }
 

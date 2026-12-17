@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FORWARD_SPEED, MAX_LATERAL_SPEED, MAX_VERTICAL_SPEED } from '../config/constants.ts';
+import { settings } from '../config/settings.ts';
 import { blockedAt, destructible, type Obstacle, type ObstacleField } from '../trench/Obstacles.ts';
 import { TRENCH_WIDTH, newFrame, rimHeight, slopeWidth, terrainV, type TrenchPath } from '../trench/TrenchPath.ts';
 import { loadVox, meshVox, extractMuzzles } from '../voxel/VoxModel.ts';
@@ -46,13 +47,12 @@ const VOLLEY_INTERVAL = 0.3;
 const BURST_PAUSE = [1.5, 3];
 /**
  * Wall blasting: an enemy only blasts full-width walls (anything else it dodges). It sees one BLAST_FAR..BLAST_NEAR metres
- * ahead, flips so its guns face forward, fires BLAST_VOLLEYS volleys to open a hole and flips back. It gives up if the wall
- * gets within BLAST_ABORT.
+ * ahead, flips so its guns face forward and keeps firing until it is through the wall (BLAST_CLEAR metres past it), then
+ * flips back.
  */
 const BLAST_FAR = 190;
 const BLAST_NEAR = 70;
-const BLAST_ABORT = 25;
-const BLAST_VOLLEYS = 3;
+const BLAST_CLEAR = 6;
 const BLAST_INTERVAL = 0.2;
 const FLIP_RATE = 7;
 /** Wall-breaking bolts travel this much faster than the enemy, and live this long (s). */
@@ -155,7 +155,6 @@ class Enemy {
   /** Roll about the ship's own x axis (radians): 0 normally, PI when flipped so the guns face forward. */
   public flip = 0;
   private blastWall: Obstacle | null = null;
-  private blastVolleys = 0;
   private blastTimer = 0;
   private decidedWall: number | null = null;
 
@@ -166,7 +165,8 @@ class Enemy {
   /** Decides to blast the next full-width wall ahead: the ship can't dodge it, and it's far enough to open a hole in time. */
   private planBlast(obstacles: ObstacleField, s: number): void {
     if (this.blastWall) {
-      if (this.blastWall.s0 < s + BLAST_ABORT) this.blastWall = null;
+      // Commit to the wall: keep firing until the ship is clear of it.
+      if (s > this.blastWall.s1 + BLAST_CLEAR) this.blastWall = null;
       return;
     }
     if (this.intro) return;
@@ -174,7 +174,6 @@ class Enemy {
       if (!o.blocking || !destructible(o) || o.grid.count === 0 || o.id === this.decidedWall) continue;
       this.decidedWall = o.id;
       this.blastWall = o;
-      this.blastVolleys = BLAST_VOLLEYS;
       this.blastTimer = 0;
       break;
     }
@@ -186,7 +185,6 @@ class Enemy {
     this.blastTimer -= dt;
     if (this.blastTimer > 0) return false;
     this.blastTimer = BLAST_INTERVAL;
-    if (--this.blastVolleys <= 0) this.blastWall = null;
     return true;
   }
 
@@ -486,11 +484,15 @@ export class Enemies {
     }
   }
 
+  /** Whether the most recent successful `hit` destroyed its target. */
+  public lastHitKilled = false;
+
   /** A player bolt at `at`: damages the first enemy it touches and returns true if one was hit. */
-  public hit(at: THREE.Vector3): boolean {
+  public hit(at: THREE.Vector3, damage = BOLT_DAMAGE): boolean {
     for (const e of this.list) {
       if (!e.placed || e.health <= 0 || e.pos.distanceToSquared(at) > HIT_RADIUS * HIT_RADIUS) continue;
-      e.health -= BOLT_DAMAGE;
+      e.health -= damage;
+      this.lastHitKilled = e.health <= 0;
       e.hitBar = BAR_TIME;
       return true;
     }
@@ -565,7 +567,7 @@ export class Enemies {
           });
         }
       }
-      const dark = THREE.MathUtils.smoothstep(e.gap, SILHOUETTE_NEAR, SILHOUETTE_FAR);
+      const dark = settings.silhouettes ? THREE.MathUtils.smoothstep(e.gap, SILHOUETTE_NEAR, SILHOUETTE_FAR) : 0;
       this.mesh.setColorAt(i, this.tint.set(0xffffff).lerp(SILHOUETTE_COLOR, dark));
 
       if (!this.shadows[i]) {

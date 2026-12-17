@@ -1,11 +1,12 @@
 /** Top-left debug controls. */
 export class DebugPanel {
   private readonly root = document.createElement('div');
+  private readonly body = document.createElement('div');
 
   constructor() {
     Object.assign(this.root.style, {
       position: 'absolute',
-      top: '44px',
+      top: '76px',
       left: '12px',
       padding: '8px 10px',
       background: 'rgba(10, 4, 20, 0.6)',
@@ -14,6 +15,33 @@ export class DebugPanel {
       font: '12px monospace',
       color: '#39ff14',
     });
+    const header = document.createElement('button');
+    Object.assign(header.style, {
+      display: 'block',
+      width: '100%',
+      padding: '0',
+      background: 'none',
+      border: 'none',
+      font: 'inherit',
+      color: 'inherit',
+      textAlign: 'left',
+      cursor: 'pointer',
+    });
+    const setOpen = (open: boolean): void => {
+      this.body.style.display = open ? 'block' : 'none';
+      header.textContent = `${open ? '▼' : '▶'} Debug`;
+      this.root.style.paddingBottom = open ? '8px' : '4px';
+    };
+    let open = true;
+    setOpen(open);
+    header.addEventListener('click', () => {
+      open = !open;
+      setOpen(open);
+      header.blur();
+    });
+    // Keep arrow keys and Space for the game rather than the focused button.
+    header.addEventListener('keydown', (e) => e.preventDefault());
+    this.root.append(header, this.body);
     document.getElementById('ui-root')?.appendChild(this.root);
   }
 
@@ -31,7 +59,7 @@ export class DebugPanel {
     });
     input.addEventListener('keydown', (e) => e.preventDefault());
     row.append(input, ` ${label}`);
-    this.root.appendChild(row);
+    this.body.appendChild(row);
   }
 
   /** Adds a labelled drop-down; `onChange` receives the selected index. */
@@ -48,7 +76,7 @@ export class DebugPanel {
     // Keep arrow keys and Space for the game rather than the focused control.
     select.addEventListener('keydown', (e) => e.preventDefault());
     row.append(`${label} `, select);
-    this.root.appendChild(row);
+    this.body.appendChild(row);
   }
 
   /** Adds a labelled slider; the value readout is updated as it moves. */
@@ -74,6 +102,6 @@ export class DebugPanel {
     // Keep arrow keys and Space for the game rather than the focused slider.
     input.addEventListener('keydown', (e) => e.preventDefault());
     row.append(`${label} `, input, ' ', readout);
-    this.root.appendChild(row);
+    this.body.appendChild(row);
   }
 }

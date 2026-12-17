@@ -6,7 +6,7 @@ import type { Debris } from './Debris.ts';
 import type { Lasers } from './Lasers.ts';
 
 /** Damage from one enemy bolt. */
-export const ENEMY_BOLT_DAMAGE = 10;
+export const ENEMY_BOLT_DAMAGE = 1;
 /** Absolute bolt speed (m/s), flying back along the trench. The player closes on it at this plus the ship's speed. */
 export const ENEMY_BOLT_SPEED = 100;
 const BOLT_LIFE = 6;
@@ -48,6 +48,8 @@ interface Bolt {
 /** Magenta bolts fired by enemies. They stop at terrain and obstacles (without damaging them) and hurt the player on contact. */
 export class EnemyLasers {
   public readonly mesh: THREE.InstancedMesh;
+  /** Anything these bolts can hit besides the player, terrain and obstacles (e.g. enemy ships for turret bolts). */
+  public target: { hit(at: THREE.Vector3): boolean } | null = null;
   private readonly bolts: Bolt[] = [];
   private readonly world: TrenchWorld;
   private readonly debris: Debris;
@@ -60,18 +62,18 @@ export class EnemyLasers {
   private readonly push = new THREE.Vector3();
   private readonly z = new THREE.Vector3(0, 0, 1);
 
-  constructor(world: TrenchWorld, debris: Debris, lasers: Lasers) {
+  constructor(world: TrenchWorld, debris: Debris, lasers: Lasers, coreColor = CORE_COLOR, glowColor = GLOW_COLOR) {
     this.lasers = lasers;
     this.world = world;
     this.debris = debris;
     const geometry = new THREE.BoxGeometry(1, 1, 1);
-    const material = new THREE.MeshBasicMaterial({ color: CORE_COLOR, fog: false, toneMapped: false });
+    const material = new THREE.MeshBasicMaterial({ color: coreColor, fog: false, toneMapped: false });
     this.mesh = new THREE.InstancedMesh(geometry, material, MAX_BOLTS);
     this.mesh.frustumCulled = false;
     this.mesh.count = 0;
     for (const [grow, opacity] of GLOW_SHELLS) {
       const shell = new THREE.MeshBasicMaterial({
-        color: GLOW_COLOR,
+        color: glowColor,
         fog: false,
         toneMapped: false,
         transparent: true,
@@ -127,6 +129,11 @@ export class EnemyLasers {
       travelled += step;
       b.pos.addScaledVector(b.dir, step);
       if (b.pos.distanceToSquared(shipPos) < HIT_RADIUS * HIT_RADIUS) return 'hit';
+      if (this.target?.hit(b.pos)) {
+        this.push.copy(b.dir).multiplyScalar(-12);
+        for (let i = 0; i < SPARKS; i++) this.debris.spawn(b.pos, this.push);
+        return 'gone';
+      }
 
       const f = this.world.path.sample(b.s, this.frame);
       this.at.copy(b.pos).sub(f.pos);

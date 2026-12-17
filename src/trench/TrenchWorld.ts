@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { settings } from '../config/settings.ts';
 import { ObstacleField, obstacleVersion, type Obstacle } from './Obstacles.ts';
+import { ZoneMap } from './Zones.ts';
 import {
   PLATEAU_WIDTH,
   TRENCH_WIDTH,
@@ -17,7 +18,7 @@ import { VIEW_DISTANCE, createTrenchMaterial, fadeSmooth, type RenderMode } from
 
 const SEGMENT_LENGTH = 32;
 const ROW_STEP = 1;
-const BEHIND = 40;
+export const TRENCH_BEHIND = 40;
 const BUILDS_PER_FRAME = 2;
 
 const HALF = TRENCH_WIDTH / 2;
@@ -40,6 +41,10 @@ export class TrenchWorld {
   private builtVersion = terrainVersion;
   private builtObstacleVersion = obstacleVersion;
   public obstacles: ObstacleField;
+  /** How far behind the viewer terrain is kept built; raise it while the camera looks back. */
+  public behind = TRENCH_BEHIND;
+  /** True for the demo flight: no barriers or tunnels, whatever the settings say. Settings themselves are untouched. */
+  private empty = false;
   private readonly obstacleMeshes = new Map<number, { mesh: THREE.Mesh; revision: number }>();
   private readonly seed: number;
 
@@ -51,16 +56,24 @@ export class TrenchWorld {
 
   private makeField(): ObstacleField {
     return new ObstacleField(this.seed, {
-      enabled: settings.obstacles,
+      enabled: settings.obstacles && !this.empty,
       minWall: settings.obstacleMinWall,
       spacing: Math.max(60, settings.obstacleSpacing),
       density: settings.obstacleDensity,
-      tunnels: settings.tunnels,
+      tunnels: settings.tunnels && !this.empty,
       tunnelChance: settings.tunnelChance,
       tunnelGapWidth: settings.tunnelGapWidth,
       tunnelGapHeight: settings.tunnelGapHeight,
       tunnelLength: settings.tunnelLength,
+      zones: new ZoneMap(this.seed, { turretChance: settings.zoneTurretChance, quietChance: settings.zoneQuietChance, length: settings.zoneLength }),
     });
+  }
+
+  public setEmpty(empty: boolean): void {
+    if (this.empty === empty) return;
+    this.empty = empty;
+    this.obstacles = this.makeField();
+    this.clearObstacles();
   }
 
   public setMode(mode: RenderMode): void {
@@ -87,7 +100,7 @@ export class TrenchWorld {
       this.clearObstacles();
       buildAll = true;
     }
-    const first = Math.floor((s - BEHIND) / SEGMENT_LENGTH);
+    const first = Math.floor((s - this.behind) / SEGMENT_LENGTH);
     const last = Math.floor((s + VIEW_DISTANCE) / SEGMENT_LENGTH);
     for (const [index, mesh] of this.segments) {
       if (index < first || index > last) {
@@ -96,7 +109,7 @@ export class TrenchWorld {
         this.segments.delete(index);
       }
     }
-    let budget = buildAll ? Infinity : BUILDS_PER_FRAME;
+    let budget = buildAll ? Infinity : this.behind > TRENCH_BEHIND ? BUILDS_PER_FRAME * 3 : BUILDS_PER_FRAME;
     for (let index = Math.max(first, 0); index <= last && budget > 0; index++) {
       if (this.segments.has(index)) continue;
       const mesh = new THREE.Mesh(this.buildSegment(index), this.material);

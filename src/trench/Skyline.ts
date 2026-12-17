@@ -38,6 +38,8 @@ uniform float uMaxH;
 uniform float uSpread;
 uniform float uGap;
 uniform float uMinH;
+uniform float uSparkle;
+uniform float uTime;
 // Hand-placed towers: (centre x, half width, height) in metres along the layer; height 0 = unused.
 uniform vec3 uTowers[3];
 void main() {
@@ -110,6 +112,19 @@ void main() {
   float on = step(thr, hash2(wi + b * 3.7)) * step(0.25, wf.x) * step(wf.x, 0.75) * step(0.3, wf.y) * step(wf.y, 0.7);
   vec3 lit = mix(uLit, uRim, step(0.8, hash(b + 19.0)));
   col = mix(col, lit, on * step(2.0, y) * mix(0.6, 1.0, hash(b + 29.0)) * step(y, h));
+  // Extra fine, twinkling windows on the non-tower buildings.
+  if (tower < 0.5 && uSparkle > 0.0) {
+    vec2 w2 = vec2(x * 2.4, y * 1.3);
+    vec2 wi2 = floor(w2);
+    vec2 wf2 = fract(w2);
+    float r = hash2(wi2 + b * 5.3);
+    float thr2 = mix(0.95, 0.98, hash(b + 61.0));
+    float on2 = step(thr2, r) * step(0.2, wf2.x) * step(wf2.x, 0.8) * step(0.25, wf2.y) * step(wf2.y, 0.75);
+    float twinkle = 0.55 + 0.45 * sin(uTime * (1.5 + 4.0 * hash2(wi2 + 3.1)) + r * 40.0);
+
+    vec3 lit2 = vec3(1.0, 0.92, 0.7);
+    col = mix(col, lit2 * (0.8 + 0.5 * twinkle), on2 * uSparkle * step(y, h - 1.0));
+  }
   // Occasional neon band across a tower.
   float neon = step(0.86, hash(b + 23.0)) * step(abs(y - h * 0.6), 0.7) * width;
   col = mix(col, uRim * 1.3, neon);
@@ -229,11 +244,11 @@ export class Skyline {
       },
       {
         radius: 690, height: 150, base: 0, order: -5, seed: 11, fragment: cityFragment, transparent: true,
-        uniforms: { uCell: { value: 8 }, uGap: { value: 0 }, uMinH: { value: 0 }, uMaxH: { value: 46 }, uSpread: { value: 170 }, uTowers: { value: noTowers() }, uBody: color(0x2a0f5c), uRim: color(PALETTE.periwinkle), uLit: color(PALETTE.pink) },
+        uniforms: { uSparkle: { value: 1 }, uTime: this.time, uCell: { value: 8 }, uGap: { value: 0 }, uMinH: { value: 0 }, uMaxH: { value: 46 }, uSpread: { value: 170 }, uTowers: { value: noTowers() }, uBody: color(0x2a0f5c), uRim: color(PALETTE.periwinkle), uLit: color(PALETTE.pink) },
       },
       {
         radius: 640, height: 150, base: 0, order: -4, seed: 23, fragment: cityFragment, transparent: true,
-        uniforms: { uCell: { value: 6 }, uGap: { value: 0.9 }, uMinH: { value: 100 }, uMaxH: { value: 58 }, uSpread: { value: 110 }, uTowers: { value: FRONT_TOWERS }, uBody: color(0x120630), uRim: color(PALETTE.blue), uLit: color(PALETTE.yellow) },
+        uniforms: { uSparkle: { value: 1 }, uTime: this.time, uCell: { value: 6 }, uGap: { value: 0.9 }, uMinH: { value: 100 }, uMaxH: { value: 58 }, uSpread: { value: 110 }, uTowers: { value: FRONT_TOWERS }, uBody: color(0x120630), uRim: color(PALETTE.blue), uLit: color(PALETTE.yellow) },
       },
     ];
 

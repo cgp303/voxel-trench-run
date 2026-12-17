@@ -13,7 +13,7 @@ const BOLT_LIFE = 2;
 const BOLT_LENGTH = 8;
 const BOLT_WIDTH = 0.25;
 /** Lateral distance of each wing cannon from the ship's centre line, and how far below the camera they sit. */
-const WING_OFFSET = 4.6;
+const WING_OFFSET = 3.6;
 const MUZZLE_DROP = 0.4;
 const MUZZLE_AHEAD = 1;
 /** A hit carves a cylinder this wide (radius) and this deep along the path, enough for the ship to fly through. */
