@@ -250,7 +250,7 @@ export const CROWD_WINDOW_S = 0.1;
 /** A new request must beat the weakest live voice by this factor to steal its place. */
 export const STEAL_MARGIN = 1.25;
 /** Fade-out when a voice is stolen (ms), so there is no click. */
-export const STEAL_FADE_MS = 30;
+export const STEAL_FADE_MS = 70;
 
 /** A bolt is a near miss if it passes closer than this to the ship (m); one that hits is not. */
 export const NEAR_MISS_MAX = 9;
@@ -262,4 +262,10 @@ export const WHIZZ_LEAD_S = 0.12;
 export const WHIZZ_MIN_GAP_S = 0.08;
 
 /** Master limiter (a DynamicsCompressorNode before the speakers). */
-export const LIMITER = { threshold: -12, knee: 6, ratio: 12, attack: 0.003, release: 0.15 };
+export const LIMITER = { threshold: -12, knee: 6, ratio: 5, attack: 0.01, release: 0.15 };
+
+/** Web Audio smoothing: time constant (s) for moving a voice's position and the listener, and the fade-in of every new voice (ms). */
+export const POSITION_SMOOTH_S = 0.02;
+export const VOICE_FADE_IN_MS = 10;
+/** Positions are only re-sent to a voice after moving this far (m). */
+export const POSITION_EPSILON = 0.1;

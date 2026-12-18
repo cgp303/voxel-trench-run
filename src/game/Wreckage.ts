@@ -99,7 +99,7 @@ interface Piece {
 
 /** A destroyed ship: a few big pieces that tumble, fall and bounce off terrain and obstacles, plus a burst of glowing embers. */
 export class Wreckage {
-  public readonly group = new THREE.Group();
+  public readonly group = Object.assign(new THREE.Group(), { name: 'wreckage' });
   private readonly shapes: PieceShape[];
   private readonly meshes: THREE.InstancedMesh[] = [];
   private readonly pieces: Piece[] = [];
@@ -207,13 +207,20 @@ export class Wreckage {
   }
 
   public update(dt: number, obstacles: ObstacleField): void {
+    // Slots are handed out round-robin, so only instances up to the highest live one are drawn; a dead slot is zero-scaled.
+    let top = 0;
     this.pieces.forEach((p, i) => {
       const k = Math.floor(i / MAX_WRECKS);
       if (p.life > 0) this.step(p, this.shapes[k].radius, dt, obstacles);
+      if (p.life > 0) top = Math.max(top, (i % MAX_WRECKS) + 1);
       this.m.compose(p.pos, p.q, this.scale.setScalar(p.life > 0 ? Math.min(1, p.life) : 0));
       this.meshes[k].setMatrixAt(i % MAX_WRECKS, this.m);
     });
-    for (const mesh of this.meshes) mesh.instanceMatrix.needsUpdate = true;
+    for (const mesh of this.meshes) {
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.count = top;
+      mesh.visible = top > 0;
+    }
     this.updateEmbers(dt);
   }
 
@@ -289,8 +296,10 @@ export class Wreckage {
   }
 
   private updateEmbers(dt: number): void {
+    let top = 0;
     for (let i = 0; i < MAX_EMBERS; i++) {
       if (this.eAge[i] >= this.eLife[i]) continue;
+      top = i + 1;
       this.eAge[i] += dt;
       const k = this.eAge[i] / this.eLife[i];
       this.eVel[i * 3 + 1] -= EMBER_GRAVITY * dt;
@@ -305,6 +314,8 @@ export class Wreckage {
       this.embers.setMatrixAt(i, this.m);
     }
     this.embers.instanceMatrix.needsUpdate = true;
+    this.embers.count = top;
+    this.embers.visible = top > 0;
     if (this.embers.instanceColor) this.embers.instanceColor.needsUpdate = true;
   }
 

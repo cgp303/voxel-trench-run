@@ -116,8 +116,7 @@ const wrap = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
  * range they raise, turn around and fire volleys of blue bolts at it. Player bolts destroy them.
  */
 export class Turrets {
-  /** Add this to the scene: the turrets and their wreckage. */
-  public readonly group = new THREE.Group();
+  public readonly group = Object.assign(new THREE.Group(), { name: 'turrets' });
   /** Bolts fired during the latest update; the owner passes them on to the turret EnemyLasers. */
   public readonly shots: EnemyShot[] = [];
   /** Called with the turret's position when one is destroyed. */

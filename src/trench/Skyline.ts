@@ -217,7 +217,7 @@ const FRONT_TOWERS = [new THREE.Vector3(-4, 4, 80), new THREE.Vector3(-34, 3, 90
 
 /** Far-off backdrop bands around the horizon: cloud streaks, mountain ridges, and two layers of city skyline. */
 export class Skyline {
-  public readonly group = new THREE.Group();
+  public readonly group = Object.assign(new THREE.Group(), { name: 'skyline' });
   /** Sun radius (metres at the sun's own distance); clouds use it to glow where they cross the disc. */
   public setSunRadius(radius: number): void {
     this.sunLayerR.value = (radius * CLOUD_RADIUS) / SUN_DISTANCE;

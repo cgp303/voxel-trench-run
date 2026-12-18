@@ -70,7 +70,8 @@ const PUSH_HIT_SPEED = 3;
 // A hard floor impact rebounds at this fraction of the impact speed (capped), and vertical input is ignored for the lock time.
 const FLOOR_REBOUND = 0.4;
 const MAX_REBOUND_SPEED = 6;
-const FLOOR_LOCK_TIME = 0.2;
+const MIN_REBOUND_SPEED = 3;
+const FLOOR_LOCK_TIME = 0.3;
 const DEG = Math.PI / 180;
 // Collision shake: positional jitter in metres, angular jitter in radians, and how fast it ramps up and dies away.
 const SHAKE_OFFSET = 0.35;
@@ -269,6 +270,11 @@ export class GameScene implements Scene {
     };
     this.shotPending = 0;
     for (const m of [this.lasers.mesh, this.enemyLasers.mesh, this.turretLasers.mesh, this.wallTurretLasers.mesh]) glows(m);
+    this.lasers.mesh.name = 'playerBolts';
+    this.enemyLasers.mesh.name = 'enemyBolts';
+    this.turretLasers.mesh.name = 'turretBolts';
+    this.wallTurretLasers.mesh.name = 'wallBolts';
+    this.debris.mesh.name = 'debris';
     this.renderer.scene.add(this.sky.group, this.world.group, this.lasers.mesh, this.enemyLasers.mesh, this.turretLasers.mesh, this.wallTurretLasers.mesh, this.debris.mesh);
     this.spawnTimer = 3;
     this.introT = 0;
@@ -420,7 +426,8 @@ export class GameScene implements Scene {
     // Smoothly move current lateral/vertical velocity
     // toward the desired velocity based on player input.
     this.velU += (ax * PLAYER_LATERAL_SPEED - this.velU) * k;
-    this.velV += (ay * MAX_VERTICAL_SPEED - this.velV) * k;
+    // A floor rebound keeps its speed for the lock time instead of being pulled back towards the (ignored) input.
+    if (this.floorT <= 0) this.velV += (ay * MAX_VERTICAL_SPEED - this.velV) * k;
 
     // Forward speed is constant: obstacles never slow the ship.
     const prevS = this.s;
@@ -519,7 +526,9 @@ export class GameScene implements Scene {
 
     // Stop movement into floor or ceiling. A hard floor impact rebounds the ship off the ground instead of pinning it.
     if (push > PUSH_HIT_SPEED) {
-      this.velV = Math.min(push * FLOOR_REBOUND, MAX_REBOUND_SPEED);
+      // The rebound is on top of the speed the ground itself is rising (a ramp), so the ship actually leaves it.
+      const rise = Math.max(0, (terrainV(this.u, this.s) - terrainV(this.u, prevS)) / Math.max(dt, 1e-4));
+      this.velV = Math.min(Math.max(push * FLOOR_REBOUND, MIN_REBOUND_SPEED), MAX_REBOUND_SPEED) + rise;
       this.floorT = FLOOR_LOCK_TIME;
     } else if (this.v <= minV) {
       this.velV = Math.max(0, this.velV);

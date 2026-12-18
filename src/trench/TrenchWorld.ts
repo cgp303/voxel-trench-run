@@ -186,15 +186,9 @@ export class TrenchWorld {
     const normal = new THREE.Vector3();
 
     // corners are (u, v, t) points around a face whose outward direction is (di, dj, dk).
-    const quad = (corners: number[][], di: number, dj: number, dk: number): void => {
+    // `inside` marks faces lining a tunnel opening (kind 3), drawn darker with a stripe.
+    const quad = (corners: number[][], di: number, dj: number, dk: number, inside: boolean): void => {
       const base = positions.length / 3;
-      // Faces lining a tunnel opening (kind 3) are drawn darker with a stripe; `centre` is the stripe's position across the face.
-      let inside = false;
-      if (o.gap && dk === 0) {
-        const cx = (corners[0][0] + corners[2][0]) / 2;
-        const cy = (corners[0][1] + corners[2][1]) / 2;
-        inside = Math.abs(cx - o.gu) <= o.gap.halfW + 0.6 && Math.abs(cy - o.gv) <= o.gap.halfH + 0.6;
-      }
       for (const [x, y, t] of corners) {
         positions.push(x, y, -t);
         // Grid coordinates follow whichever pair of axes lies in the face.
@@ -216,24 +210,66 @@ export class TrenchWorld {
       else indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
     };
 
-    for (let k = 0; k < g.ns; k++) {
-      for (let j = 0; j < g.nv; j++) {
-        // Cells above the rim only exist to stop the ship; they are not drawn.
-        if (g.v0 + j + 0.5 > rim) continue;
-        for (let i = 0; i < g.nu; i++) {
-          if (!alive(i, j, k)) continue;
-          const x0 = g.u0 + i;
-          const y0 = g.v0 + j;
-          const t0 = o.s0 + k - sc;
-          const x1 = x0 + 1;
-          const y1 = y0 + 1;
-          const t1 = t0 + 1;
-          if (!alive(i - 1, j, k)) quad([[x0, y0, t0], [x0, y1, t0], [x0, y1, t1], [x0, y0, t1]], -1, 0, 0);
-          if (!alive(i + 1, j, k)) quad([[x1, y0, t0], [x1, y1, t0], [x1, y1, t1], [x1, y0, t1]], 1, 0, 0);
-          if (!alive(i, j - 1, k)) quad([[x0, y0, t0], [x1, y0, t0], [x1, y0, t1], [x0, y0, t1]], 0, -1, 0);
-          if (!alive(i, j + 1, k)) quad([[x0, y1, t0], [x1, y1, t0], [x1, y1, t1], [x0, y1, t1]], 0, 1, 0);
-          if (!alive(i, j, k - 1)) quad([[x0, y0, t0], [x1, y0, t0], [x1, y1, t0], [x0, y1, t0]], 0, 0, -1);
-          if (!alive(i, j, k + 1)) quad([[x0, y0, t1], [x1, y0, t1], [x1, y1, t1], [x0, y1, t1]], 0, 0, 1);
+    // Greedy meshing: per face direction and slice, merge neighbouring exposed faces that share a style (plain or tunnel lining).
+    // The per-vertex attributes are linear across a face, so a merged quad interpolates to the same values as its cells.
+    const dims = [g.nu, g.nv, g.ns];
+    const mask = new Uint8Array(Math.max(g.nu * g.nv, g.nv * g.ns, g.ns * g.nu));
+    const cell = [0, 0, 0];
+    const coord = (axis: number, n: number): number => (axis === 0 ? g.u0 + n : axis === 1 ? g.v0 + n : o.s0 + n - sc);
+    // Style of the face of cell `cell` towards (axis, sign): 0 = not drawn, 1 = plain, 2 = tunnel lining.
+    const faceStyle = (axis: number, sign: number): number => {
+      const [i, j, k] = cell;
+      // Cells above the rim only exist to stop the ship; they are not drawn.
+      if (g.v0 + j + 0.5 > rim || !alive(i, j, k)) return 0;
+      const nb = [i, j, k];
+      nb[axis] += sign;
+      if (alive(nb[0], nb[1], nb[2])) return 0;
+      if (o.gap && axis !== 2) {
+        const cx = axis === 0 ? g.u0 + i + (sign > 0 ? 1 : 0) : g.u0 + i + 0.5;
+        const cy = axis === 1 ? g.v0 + j + (sign > 0 ? 1 : 0) : g.v0 + j + 0.5;
+        if (Math.abs(cx - o.gu) <= o.gap.halfW + 0.6 && Math.abs(cy - o.gv) <= o.gap.halfH + 0.6) return 2;
+      }
+      return 1;
+    };
+    for (let axis = 0; axis < 3; axis++) {
+      const bAx = (axis + 1) % 3;
+      const cAx = (axis + 2) % 3;
+      const nb = dims[bAx];
+      const nc = dims[cAx];
+      for (const sign of [-1, 1]) {
+        for (let n = 0; n < dims[axis]; n++) {
+          cell[axis] = n;
+          for (let c = 0; c < nc; c++) {
+            for (let b = 0; b < nb; b++) {
+              cell[bAx] = b;
+              cell[cAx] = c;
+              mask[c * nb + b] = faceStyle(axis, sign);
+            }
+          }
+          for (let c = 0; c < nc; c++) {
+            for (let b = 0; b < nb; b++) {
+              const style = mask[c * nb + b];
+              if (style === 0) continue;
+              let w = 1;
+              while (b + w < nb && mask[c * nb + b + w] === style) w++;
+              let h = 1;
+              grow: for (; c + h < nc; h++) {
+                for (let x = 0; x < w; x++) if (mask[(c + h) * nb + b + x] !== style) break grow;
+              }
+              for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) mask[(c + y) * nb + b + x] = 0;
+              const p = coord(axis, n + (sign > 0 ? 1 : 0));
+              const pt = (bb: number, cc: number): number[] => {
+                const v = [0, 0, 0];
+                v[axis] = p;
+                v[bAx] = coord(bAx, bb);
+                v[cAx] = coord(cAx, cc);
+                return v;
+              };
+              const dir = [0, 0, 0];
+              dir[axis] = sign;
+              quad([pt(b, c), pt(b + w, c), pt(b + w, c + h), pt(b, c + h)], dir[0], dir[1], dir[2], style === 2);
+            }
+          }
         }
       }
     }

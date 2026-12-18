@@ -4,6 +4,7 @@ import {
   DOPPLER_MAX,
   DOPPLER_MIN,
   DOPPLER_SMOOTHING,
+  POSITION_EPSILON,
   GLOBAL_MAX_VOICES,
   NEAR_MISS_MAX,
   NEAR_MISS_MIN,
@@ -51,6 +52,9 @@ interface Voice {
   score: number;
   ended: boolean;
   flat: boolean;
+  /** The position and rate last handed to the audio manager. */
+  sent: Vec3;
+  sentRate: number;
   follow?: Emitter;
 }
 
@@ -229,7 +233,16 @@ export class AudioDirector {
         const target = this.pitchShift ? v.baseRate * this.dopplerRatio(v) : 1;
         v.rate += (target - v.rate) * (1 - Math.exp(-DOPPLER_SMOOTHING * dt));
       }
-      this.audio.updateAt(v.sound, v.inst, v.pos, v.volume, v.rate);
+      if (Math.hypot(v.pos.x - v.sent.x, v.pos.y - v.sent.y, v.pos.z - v.sent.z) > POSITION_EPSILON) {
+        v.sent.x = v.pos.x;
+        v.sent.y = v.pos.y;
+        v.sent.z = v.pos.z;
+        this.audio.moveAt(v.sound, v.inst, v.pos);
+      }
+      if (Math.abs(v.rate - v.sentRate) > 0.002) {
+        v.sentRate = v.rate;
+        this.audio.rateAt(v.sound, v.inst, v.rate);
+      }
     }
   }
 
@@ -325,6 +338,8 @@ export class AudioDirector {
       score: req.score,
       ended: false,
       flat: def.flat ?? false,
+      sent: { ...req.pos },
+      sentRate: baseRate,
       follow: req.follow,
     };
     const inst = this.audio.playAt(

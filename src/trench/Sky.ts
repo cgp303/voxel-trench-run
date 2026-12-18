@@ -88,7 +88,7 @@ void main() {
 
 /** Sky dome, stars, striped sun and glow. Follows the camera position (not orientation). */
 export class Sky {
-  public readonly group = new THREE.Group();
+  public readonly group = Object.assign(new THREE.Group(), { name: 'sky' });
   private readonly sun: THREE.Group;
   private readonly skyline = new Skyline();
   /** Horizon line in each sun plane's local space; moves as the sun's scale changes. */

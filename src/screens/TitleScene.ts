@@ -3,7 +3,7 @@ import { TITLE_FADE_START_S, TITLE_FADE_S, TITLE_DURATION_S } from '../config/co
 import { Overlay } from './Overlay.ts';
 import type { GoFn, Scene } from './Scene.ts';
 
-export const GAME_TITLE = 'VECTOR STORM v0.1';
+export const GAME_TITLE = 'VECTOR STORM';
 
 /** The game's title over the backdrop flight; it fades slowly away, leaving just the trench scrolling by. */
 export class TitleScene implements Scene {

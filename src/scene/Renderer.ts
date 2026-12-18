@@ -10,6 +10,7 @@ import { BLOOM_LAYER } from './Bloom.ts';
 
 /** Choices offered in the debug panel: bloom resolution as a fraction of the main one, and the cap on the device pixel ratio. */
 export const BLOOM_SCALES = [1, 0.5, 0.25];
+const OCCLUSION_SKIPPED = new Set(['sky', 'skyline', 'debris', 'wreckage']);
 export const PIXEL_RATIOS = [2, 1.5, 1, 0.75, 0.5];
 
 
@@ -95,10 +96,11 @@ export class Renderer {
     this.bloomPass.radius = settings.bloomRadius;
 
     // Black out everything that does not glow, so only glowing things (hidden behind terrain where appropriate) are blurred.
+    // Sky, skyline, debris and wreckage are too distant or small to hide glow, so they are skipped rather than drawn black.
     this.scene.traverse((o) => {
       if (this.bloomLayer.test(o.layers)) return;
       const mesh = o as THREE.Mesh;
-      if (mesh.isMesh && !o.userData.noBloom) {
+      if (mesh.isMesh && !this.skipsOcclusion(o)) {
         this.swapped.set(mesh, mesh.material);
         mesh.material = this.black;
       } else if (o.visible && (mesh.isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine)) {
@@ -113,6 +115,12 @@ export class Renderer {
     this.hidden.length = 0;
 
     this.finalComposer.render();
+  }
+
+  private skipsOcclusion(o: THREE.Object3D): boolean {
+    if (o.userData.noBloom) return true;
+    for (let p: THREE.Object3D | null = o; p; p = p.parent) if (OCCLUSION_SKIPPED.has(p.name)) return true;
+    return false;
   }
 
   /** Re-applies the pixel ratio and bloom scale settings. */

@@ -248,7 +248,7 @@ export class App {
     this.scenes.update(dt);
     director.update(dt);
     updateMusic();
-    updateAtmos(dt);
+    updateAtmos();
     this.backdrop.update(dt);
     this.showDifficulty(`${difficulty.level.toFixed(2)}${difficulty.fixed !== null ? ' (fixed)' : ''}`);
     this.renderer.render();

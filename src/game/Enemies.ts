@@ -403,7 +403,7 @@ class Enemy {
 export class Enemies {
   public readonly mesh: THREE.InstancedMesh;
   /** Add this to the scene: the ships plus their shadows. */
-  public readonly group = new THREE.Group();
+  public readonly group = Object.assign(new THREE.Group(), { name: 'enemies' });
   private readonly shadows: EnemyShadow[] = [];
   private readonly list: Enemy[] = [];
   private readonly path: TrenchPath;

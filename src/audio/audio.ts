@@ -9,7 +9,6 @@ export const director = new AudioDirector(audio);
 export type AtmosZone = 'trench' | 'open' | 'tunnel';
 const ATMOS_SOUND: Record<AtmosZone, string> = { trench: 'atmosTrench', open: 'atmosOpen', tunnel: 'atmosTunnel' };
 const ATMOS_FADE_S = 0.6;
-const atmosLevel: Record<AtmosZone, number> = { trench: 0, open: 0, tunnel: 0 };
 let atmosZone: AtmosZone | null = null;
 
 /** The zone the ship is in, or null for silence (outside a game). */
@@ -17,15 +16,11 @@ export function setAtmosZone(zone: AtmosZone | null): void {
   atmosZone = zone;
 }
 
-/** Call every frame: moves each zone's level towards 1 (the current zone) or 0, so a change crossfades in ATMOS_FADE_S. */
-export function updateAtmos(dt: number): void {
+/** Call every frame: each zone ramps to 1 (the current zone) or 0 over ATMOS_FADE_S; the manager only acts when a target changes. */
+export function updateAtmos(): void {
   if (!audio.running) return;
-  const step = dt / ATMOS_FADE_S;
-  for (const zone of Object.keys(atmosLevel) as AtmosZone[]) {
-    const target = zone === atmosZone ? 1 : 0;
-    const level = atmosLevel[zone];
-    atmosLevel[zone] = level < target ? Math.min(target, level + step) : Math.max(target, level - step);
-    audio.setLoopLevel(ATMOS_SOUND[zone], atmosLevel[zone]);
+  for (const zone of Object.keys(ATMOS_SOUND) as AtmosZone[]) {
+    audio.setLoopTarget(ATMOS_SOUND[zone], zone === atmosZone ? 1 : 0, ATMOS_FADE_S);
   }
 }
 
